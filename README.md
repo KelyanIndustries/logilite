@@ -13,7 +13,7 @@ Un remplaçant léger de Logitech G HUB pour Windows, écrit en Rust. Un seul ex
 | Clavier G213 | Couleur fixe, 5 zones, cycle de couleurs, respiration |
 | Volant G29 | Angle de rotation (pas encore testé sur un vrai volant) |
 
-Les autres appareils Logitech sont ignorés. Il n'y a ni macros complexes, ni profils par jeu.
+Les autres appareils Logitech sont ignorés, mais **tu peux ajouter le tien**, même sans savoir coder : le [guide](docs/AJOUTER_UN_APPAREIL.md) contient un prompt à donner à une IA. Il n'y a ni macros complexes, ni profils par jeu.
 
 Windows 10 (1703 ou plus récent) ou Windows 11. Pas de version Mac ni Linux : l'appli utilise directement les fonctions de Windows.
 
@@ -43,6 +43,8 @@ Rien n'est écrit dans la mémoire permanente des appareils : quand tu quittes l
 ```
 logilite --etat        affiche les appareils détectés et le DPI actuel
 logilite --appliquer   applique les réglages, puis se ferme
+logilite --diagnostic  décrit le matériel Logitech branché, sans rien modifier
+logilite --boutons     affiche le numéro des boutons pressés sur la souris
 ```
 
 ## Compiler
@@ -55,6 +57,10 @@ cargo build --release
 ```
 
 L'exe se trouve dans `target/release/logilite.exe`.
+
+## Contribuer
+
+La branche `main` est protégée : fais un fork, puis une pull request. Pour un nouvel appareil, suis le [guide](docs/AJOUTER_UN_APPAREIL.md).
 
 ## Publier une version
 

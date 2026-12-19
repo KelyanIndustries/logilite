@@ -45,15 +45,7 @@ fn dpi() -> u16 {
 /// Applique tous les réglages. Vrai si aucun appareil branché n'a échoué.
 fn apply() -> bool {
     let c = config();
-    let run = |pid, f: &dyn Fn(&Device) -> io::Result<()>| match Device::open(pid)? {
-        Some(d) => f(&d).map(|_| true),
-        None => Ok(false),
-    };
-    let results = [
-        ("G502", run(devices::MOUSE, &|d| devices::apply_mouse(d, &c, dpi()))),
-        ("G213", run(devices::KEYBOARD, &|d| devices::apply_keyboard(d, &c))),
-        ("G29", devices::apply_wheel(&c)),
-    ];
+    let results: Vec<_> = devices::connected().into_iter().map(|m| (m.name, m.apply(&c, dpi()))).collect();
     let lines: Vec<String> = results
         .iter()
         .filter_map(|(name, r)| match r {
@@ -136,7 +128,7 @@ fn read_buttons(d: &Device) {
 fn start_reader() {
     if READER.swap(true, SeqCst) { return; }
     std::thread::spawn(|| {
-        if let Ok(Some(d)) = Device::open(devices::MOUSE) { read_buttons(&d); }
+        if let Ok(Some(d)) = devices::open_mouse() { read_buttons(&d); }
         READER.store(false, SeqCst);
     });
 }
@@ -157,7 +149,7 @@ fn sync_later(hwnd: Handle, ms: u32) {
 }
 
 fn accent() -> [u8; 3] {
-    match config().keyboard {
+    match *config().light("clavier") {
         Light::Fixed(c) | Light::Breathe(c, _) => c,
         Light::Zones(z) => z[2],
         _ => [0, 0xDC, 0xFF],
@@ -240,6 +232,7 @@ fn menu(hwnd: Handle) {
         add(1, "Couleur du clavier…", false);
         add(2, "Ouvrir le fichier de réglages", false);
         add(3, "Recharger", false);
+        add(7, "Diagnostic du matériel", false);
         add(4, "Lancer avec Windows", autostart());
         line();
         add(5, "Quitter", false);
@@ -252,10 +245,8 @@ fn menu(hwnd: Handle) {
     };
     match cmd {
         1 => pick_color(hwnd),
-        2 => unsafe {
-            let file = wide(&format!("\"{}\"", config::path().display()));
-            ShellExecuteW(hwnd, null(), wide("notepad.exe").as_ptr(), file.as_ptr(), null(), 1);
-        },
+        2 => notepad(hwnd, &config::path()),
+        7 => open_diagnostic(hwnd),
         3 => reload(hwnd),
         4 => {
             if !set_autostart(!autostart()) { message("Impossible de modifier le démarrage automatique."); }
@@ -267,7 +258,7 @@ fn menu(hwnd: Handle) {
             unsafe { PostQuitMessage(0) }
         }
         100.. => {
-            if let (Some(v), Ok(Some(d))) = (c.dpi.get(cmd - 100), Device::open(devices::MOUSE)) { change_dpi(&d, *v); }
+            if let (Some(v), Ok(Some(d))) = (c.dpi.get(cmd - 100), devices::open_mouse()) { change_dpi(&d, *v); }
         }
         _ => {}
     }
@@ -349,13 +340,26 @@ fn resident() {
 }
 
 fn state() -> io::Result<()> {
-    match Device::open(devices::MOUSE)? {
-        Some(d) => println!("G502 HERO : {} DPI", devices::get_dpi(&d)?),
-        None => println!("G502 HERO : absente"),
-    }
-    println!("G213 : {}", if Device::open(devices::KEYBOARD)?.is_some() { "connecté" } else { "absent" });
+    let found = devices::connected();
+    if found.is_empty() { println!("Aucun appareil pris en charge n'est branché."); }
+    for m in found { println!("{} : connecté", m.name); }
+    if let Some(d) = devices::open_mouse()? { println!("DPI : {}", devices::get_dpi(&d)?); }
     println!("G HUB : {}", if process_running("lghub_agent.exe") { "ouvert" } else { "fermé" });
     Ok(())
+}
+
+/// Écrit le diagnostic du matériel à côté des réglages et l'ouvre.
+fn open_diagnostic(hwnd: Handle) {
+    let file = config::path().with_file_name("diagnostic.txt");
+    match std::fs::write(&file, devices::diagnostic::report()) {
+        Ok(()) => notepad(hwnd, &file),
+        Err(e) => message(&format!("{} : {e}", file.display())),
+    }
+}
+
+fn notepad(hwnd: Handle, file: &std::path::Path) {
+    let file = wide(&format!("\"{}\"", file.display()));
+    unsafe { ShellExecuteW(hwnd, null(), wide("notepad.exe").as_ptr(), file.as_ptr(), null(), 1); }
 }
 
 fn main() {
@@ -377,7 +381,16 @@ fn main() {
         Some("--etat") => {
             if let Err(e) = state() { println!("Erreur : {e}"); }
         }
-        Some(_) => println!("logilite [--appliquer | --etat]"),
+        Some("--diagnostic") => print!("{}", devices::diagnostic::report()),
+        Some("--boutons") => {
+            let running = unsafe { !FindWindowW(wide("logilite").as_ptr(), null()).is_null() };
+            if running || process_running("lghub_agent.exe") {
+                println!("Quitte d'abord logilite et G HUB, puis relance cette commande.");
+            } else if let Err(e) = devices::diagnostic::buttons() {
+                println!("Erreur : {e}");
+            }
+        }
+        Some(_) => println!("logilite [--appliquer | --etat | --diagnostic | --boutons]"),
     }
 }
 

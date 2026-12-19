@@ -1,4 +1,5 @@
 //! Fichier de réglages : %APPDATA%\logilite\logilite.conf
+use crate::devices;
 use std::{collections::BTreeMap, fs, io, path::PathBuf};
 
 pub const DEFAULT: &str = include_str!("../logilite.conf");
@@ -15,11 +16,16 @@ pub struct Config {
     pub dpi_default: u16,
     pub dpi_precision: u16,
     pub rate: u16,
-    pub mouse_dpi: Light,
-    pub mouse_logo: Light,
-    pub keyboard: Light,
+    /// Éclairage de chaque zone connue, par clé.
+    pub lights: Vec<(&'static str, Light)>,
     pub buttons: [Action; 16],
     pub wheel: u16,
+}
+
+impl Config {
+    pub fn light(&self, key: &str) -> &Light {
+        self.lights.iter().find(|l| l.0 == key).map_or(&Light::Off, |l| &l.1)
+    }
 }
 
 pub fn path() -> PathBuf {
@@ -99,16 +105,19 @@ pub fn parse(text: &str) -> Result<Config, String> {
     let rate = num(&take("frequence", "1000"), 125, 1000)?;
     if ![125, 250, 500, 1000].contains(&rate) { return Err("frequence : 125, 250, 500 ou 1000".into()); }
     let mut buttons = [const { Action::None }; 16];
-    for n in 6..=11 { buttons[n - 1] = action(&take(&format!("bouton{n}"), "rien"))?; }
+    for n in 6..=16 { buttons[n - 1] = action(&take(&format!("bouton{n}"), "rien"))?; }
+    let mut lights = vec![];
+    for z in devices::all_lights() {
+        let zones = devices::MODELS.iter().flat_map(|m| m.lights).any(|o| o.key == z.key && !o.parts.is_empty());
+        lights.push((z.key, light(&take(z.key, z.default), zones)?));
+    }
     let c = Config {
         dpi,
         dpi_default,
         rate,
         buttons,
         dpi_precision: dpi_value(&take("dpi_precision", &first))?,
-        mouse_dpi: light(&take("souris_dpi", "cycle 8000"), false)?,
-        mouse_logo: light(&take("souris_logo", "cycle 8000"), false)?,
-        keyboard: light(&take("clavier", "00dcff"), true)?,
+        lights,
         wheel: num(&take("volant_rotation", "900"), 40, 900)?,
     };
     match map.keys().next() {
@@ -220,7 +229,7 @@ mod tests {
     #[test]
     fn parses_lights_and_keys() {
         let c = parse("clavier = zones FF0000 00ff00 0000ff 000000 ffffff\nbouton9 = ctrl+maj+f13 # note").unwrap();
-        assert_eq!(c.keyboard, Light::Zones([[255, 0, 0], [0, 255, 0], [0, 0, 255], [0; 3], [255; 3]]));
+        assert_eq!(*c.light("clavier"), Light::Zones([[255, 0, 0], [0, 255, 0], [0, 0, 255], [0; 3], [255; 3]]));
         assert_eq!(c.buttons[8], Action::Keys(vec![0xA2, 0xA0, 0x7C]));
     }
 

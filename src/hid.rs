@@ -98,6 +98,42 @@ fn interfaces() -> Vec<String> {
     }
 }
 
+/// Identifiants des appareils Logitech branchés en USB.
+pub fn pids() -> Vec<u16> {
+    let mut v: Vec<u16> = interfaces()
+        .iter()
+        .filter_map(|p| p.to_lowercase().split_once("vid_046d&pid_").and_then(|(_, r)| u16::from_str_radix(r.get(..4)?, 16).ok()))
+        .collect();
+    v.sort();
+    v.dedup();
+    v
+}
+
+/// Usage, page et tailles des rapports (entrée, sortie, fonction) de chaque interface.
+pub fn capabilities(pid: u16) -> Vec<[u16; 5]> {
+    let tag = format!("vid_046d&pid_{pid:04x}");
+    let mut v = vec![];
+    for path in interfaces().iter().filter(|p| p.to_lowercase().contains(&tag)) {
+        unsafe {
+            // Accès 0 : Windows garde pour lui les claviers et les souris.
+            let h = CreateFileW(wide(path).as_ptr(), 0, 3, ptr::null(), 3, 0, ptr::null_mut());
+            if h == INVALID { continue; }
+            let c = caps(h);
+            CloseHandle(h);
+            v.push([c[0], c[1], c[2], c[3], c[4]]);
+        }
+    }
+    v
+}
+
+/// HIDP_CAPS : usage, page, taille entrée, taille sortie, taille fonction…
+unsafe fn caps(h: Handle) -> [u16; 32] {
+    let mut pp = ptr::null_mut();
+    let mut caps = [0u16; 32];
+    if HidD_GetPreparsedData(h, &mut pp) != 0 { HidP_GetCaps(pp, caps.as_mut_ptr()); HidD_FreePreparsedData(pp); }
+    caps
+}
+
 pub struct Device {
     h: Handle,
     ev: Handle,
@@ -119,10 +155,7 @@ impl Device {
             unsafe {
                 let h = CreateFileW(wide(&path).as_ptr(), 0xC000_0000, 3, ptr::null(), 3, 0x4000_0000, ptr::null_mut());
                 if h == INVALID { continue; }
-                let mut pp = ptr::null_mut();
-                let mut caps = [0u16; 32];
-                if HidD_GetPreparsedData(h, &mut pp) != 0 { HidP_GetCaps(pp, caps.as_mut_ptr()); HidD_FreePreparsedData(pp); }
-                // caps : usage, page, taille entrée, taille sortie
+                let caps = caps(h);
                 if caps[1] < 0xFF00 || caps[2] != 20 || caps[3] != 20 { CloseHandle(h); continue; }
                 let mut d = Device { h, ev: CreateEventW(ptr::null(), 1, 0, ptr::null()), features: vec![0], pending: RefCell::default() };
                 d.load_features()?;
@@ -192,6 +225,10 @@ impl Device {
             if is_event(&r) { self.pending.borrow_mut().push_back(r); }
         }
     }
+
+    pub fn features(&self) -> &[u16] { &self.features }
+
+    pub fn has(&self, feature: u16) -> bool { self.index(feature).is_some() }
 
     pub fn index(&self, feature: u16) -> Option<u8> {
         self.features.iter().position(|f| *f == feature && feature != 0).map(|i| i as u8)
