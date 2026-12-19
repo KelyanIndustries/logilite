@@ -68,6 +68,10 @@ git push origin v0.2.0
 
 GitHub Actions lance les tests, compile les exe x64 et ARM64, puis publie la release avec leurs sommes SHA-256.
 
+## Licence
+
+[MIT](LICENSE)
+
 ---
 
 Projet indépendant, sans lien avec Logitech. Logitech, G HUB et les noms des appareils appartiennent à Logitech.
