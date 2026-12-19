@@ -1,5 +1,7 @@
 # Ajouter un appareil (même sans savoir coder)
 
+[English version](ADDING_A_DEVICE.md)
+
 Dans logilite, **un appareil = un petit fichier** dans `src/devices/`. Pour une souris ou un clavier proche de ceux déjà pris en charge, il suffit de décrire l'appareil : le code qui lui parle existe déjà. Une IA peut écrire ce fichier à ta place, à condition de lui donner le diagnostic de ton matériel et de tester toi-même.
 
 ## Est-ce que mon appareil est compatible ?
@@ -8,9 +10,9 @@ Branche-le **en USB, avec un câble**, et lance le diagnostic (étape 2).
 
 | Le diagnostic indique | Difficulté |
 |---|---|
-| `HID++ 2.0 : oui`, avec les fonctions 2201, 8110 ou 8070 marquées « géré par logilite » | Facile : un fichier de description |
-| `HID++ 2.0 : oui`, mais 2202, 8061, 8071, 8080 ou 8081 à la place | Moyen : il faut aussi écrire le code de cette fonction |
-| `HID++ 2.0 : non` | Difficile : il faut connaître le protocole de l'appareil, comme pour le G29 |
+| `HID++ 2.0: yes`, avec les fonctions 2201, 8110 ou 8070 marquées « used by logilite » | Facile : un fichier de description |
+| `HID++ 2.0: yes`, mais 2202, 8061, 8071, 8080 ou 8081 à la place | Moyen : il faut aussi écrire le code de cette fonction |
+| `HID++ 2.0: no` | Difficile : il faut connaître le protocole de l'appareil, comme pour le G29 |
 | Rien, ou seulement un récepteur sans fil | Pas possible pour l'instant : logilite ne gère ni les récepteurs, ni le Bluetooth |
 
 `046D:C232` n'est pas un vrai appareil : c'est le clavier virtuel de G HUB.
@@ -37,12 +39,12 @@ Quitte G HUB et logilite, puis :
 cargo run -- --diagnostic
 ```
 
-Cette commande ne fait que lire, et le rapport ne contient aucun numéro de série.
+Le rapport est en anglais. La commande ne fait que lire, et le rapport ne contient aucun numéro de série.
 
 Pour une souris, trouve aussi le numéro de chaque bouton. Appuie sur les boutons un par un et note à quoi correspond chaque numéro :
 
 ```
-cargo run -- --boutons
+cargo run -- --buttons
 ```
 
 ### 3. Donner le prompt à l'IA
@@ -85,8 +87,9 @@ Règles :
    options de persistance) et ne touche jamais au micrologiciel (fonctions 00C0
    à 00D0). Débrancher l'appareil doit tout annuler.
 6. N'ajoute pas de dépendance et ne modifie pas les autres modèles. Écris les
-   commentaires et les textes en français.
-7. Ajoute l'appareil au tableau du README.
+   commentaires en anglais. Les textes affichés dans l'appli (label) sont en
+   anglais, puis en français.
+7. Ajoute l'appareil au tableau de README.md et de README.fr.md.
 
 À la fin, lance « cargo test » et corrige jusqu'à ce que tout passe. Ne me dis
 pas que l'appareil marche : donne-moi la liste précise de ce que je dois
@@ -117,7 +120,7 @@ Un problème ? Quitte logilite, débranche et rebranche l'appareil, puis colle l
 
 ```
 git add .
-git commit -m "Ajoute la NOM-DE-L-APPAREIL"
+git commit -m "Add the NOM-DE-L-APPAREIL"
 git push -u origin mon-appareil
 ```
 
@@ -134,8 +137,8 @@ pub const MODEL: Model = Model {
     pid: 0x1234,
     name: "G000",
     kind: Kind::Mouse,
-    buttons: &[Button { number: 6, label: "Bouton DPI" }],
-    lights: &[Zone { key: "souris_logo", label: "Souris : logo", default: "cycle 8000", id: 0, parts: &[] }],
+    buttons: &[Button { number: 6, label: ("DPI button", "Bouton DPI") }],
+    lights: &[Zone { key: "mouse_logo", label: ("Mouse: logo", "Souris : logo"), default: "cycle 8000", id: 0, parts: &[] }],
     custom: None,
 };
 ```
@@ -144,9 +147,10 @@ pub const MODEL: Model = Model {
 |---|---|
 | `pid` | Dans le diagnostic, après `046D:` |
 | `kind` | `Mouse`, `Keyboard` ou `Wheel` |
-| `buttons` | Numéros donnés par `--boutons`, de 6 à 16. Les boutons 1 à 5 gardent leur rôle normal |
+| `buttons` | Numéros donnés par `--buttons`, de 6 à 16. Les boutons 1 à 5 gardent leur rôle normal |
+| `label` | Texte affiché dans l'appli : en anglais, puis en français |
 | `lights` → `id` | Numéro de la zone dans le diagnostic, 4 zones au plus |
-| `lights` → `key` | Nom du réglage dans le fichier. Reprends une clé existante si elle convient (`clavier`, `souris_dpi`, `souris_logo`), avec le même `default` |
+| `lights` → `key` | Nom du réglage dans le fichier. Reprends une clé existante si elle convient (`keyboard`, `mouse_dpi`, `mouse_logo`), avec le même `default` |
 | `lights` → `parts` | Les 5 zones d'un clavier comme le G213, sinon vide |
 | `custom` | `None`, sauf pour un appareil sans HID++ 2.0 (voir `g29.rs`) |
 

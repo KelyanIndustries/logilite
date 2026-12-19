@@ -1,4 +1,5 @@
-//! Accès HID brut et protocole HID++ 2.0 (messages longs de 20 octets).
+//! Raw HID access and the HID++ 2.0 protocol (20-byte long messages).
+use crate::lang::tr;
 use std::{cell::RefCell, collections::VecDeque, ffi::c_void, io, ptr, sync::Mutex};
 
 pub type Handle = *mut c_void;
@@ -6,17 +7,17 @@ const INVALID: Handle = -1isize as Handle;
 const IO_PENDING: i32 = 997;
 const WAIT_TIMEOUT: u32 = 258;
 pub const INFINITE: u32 = u32::MAX;
-/// Identifiants logiciels en cours d'utilisation (un bit chacun).
+/// Software IDs in use (one bit each).
 static SW_IDS: Mutex<u16> = Mutex::new(0);
 
-/// Réserve l'identifiant mis dans chaque requête d'une connexion. Windows
-/// envoie les réponses à toutes les connexions ouvertes : avec le même
-/// identifiant, l'une prendrait la réponse de l'autre. Les commandes comme
-/// --etat ont leur propre plage, car l'icône peut tourner en même temps.
+/// Reserves the ID sent with every request of a connection. Windows delivers
+/// replies to all open connections: with a shared ID, one could take another's
+/// reply. Commands such as --status have their own range, because the tray app
+/// may be running at the same time.
 fn take_sw_id() -> io::Result<u8> {
     let range = if std::env::args_os().len() > 1 { 1..8 } else { 8..16 };
     let mut used = SW_IDS.lock().unwrap();
-    let Some(id) = range.into_iter().find(|i| *used >> i & 1 == 0) else { return err("trop de connexions ouvertes") };
+    let Some(id) = range.into_iter().find(|i| *used >> i & 1 == 0) else { return err(tr(("too many open connections", "trop de connexions ouvertes"))) };
     *used |= 1 << id;
     Ok(id)
 }
@@ -29,8 +30,8 @@ pub const HID_GUID: Guid = Guid(0x4d1e55b2, 0xf16f, 0x11cf, [0x88, 0xcb, 0, 0x11
 #[repr(C)]
 struct Overlapped { internal: usize, high: usize, offset: u64, event: Handle }
 
-/// Déclare des fonctions chargées à l'exécution : la chaîne GNU minimale
-/// n'a pas de bibliothèque d'import pour ces DLL.
+/// Declares functions loaded at run time: the minimal GNU toolchain has no
+/// import library for these DLLs.
 #[macro_export]
 macro_rules! dynamic {
     ($dll:literal: $(fn $name:ident($($a:ident: $t:ty),*) -> $r:ty;)*) => {$(
@@ -44,12 +45,12 @@ macro_rules! dynamic {
     )*};
 }
 
-/// Adresse d'une fonction d'une DLL de System32.
+/// Address of a function in a System32 DLL.
 pub fn symbol(dll: &str, name: &str) -> usize {
     unsafe {
         let m = LoadLibraryExW(wide(dll).as_ptr(), ptr::null_mut(), 0x800);
         let p = if m.is_null() { 0 } else { GetProcAddress(m, name.as_ptr()) as usize };
-        assert!(p != 0, "{name} introuvable dans {dll}");
+        assert!(p != 0, "{name} not found in {dll}");
         p
     }
 }
@@ -83,7 +84,7 @@ fn err<T>(m: impl Into<String>) -> io::Result<T> { Err(io::Error::other(m.into()
 
 fn is_event(r: &[u8; 20]) -> bool { r[0] == 0x11 && r[2] != 0xFF && r[3] & 0x0F == 0 }
 
-/// Écrit un rapport brut (sans HID++) ; false si l'appareil est absent.
+/// Writes a raw report (no HID++); false if the device is missing.
 pub fn write_raw(pid: u16, data: &[u8]) -> io::Result<bool> {
     let tag = format!("vid_046d&pid_{pid:04x}");
     for path in interfaces().iter().filter(|p| p.to_lowercase().contains(&tag)) {
@@ -110,7 +111,7 @@ fn interfaces() -> Vec<String> {
     }
 }
 
-/// Identifiants des appareils Logitech branchés en USB.
+/// Product IDs of the Logitech devices connected over USB.
 pub fn pids() -> Vec<u16> {
     let mut v: Vec<u16> = interfaces()
         .iter()
@@ -121,13 +122,13 @@ pub fn pids() -> Vec<u16> {
     v
 }
 
-/// Usage, page et tailles des rapports (entrée, sortie, fonction) de chaque interface.
+/// Usage, page and report sizes (input, output, feature) of each interface.
 pub fn capabilities(pid: u16) -> Vec<[u16; 5]> {
     let tag = format!("vid_046d&pid_{pid:04x}");
     let mut v = vec![];
     for path in interfaces().iter().filter(|p| p.to_lowercase().contains(&tag)) {
         unsafe {
-            // Accès 0 : Windows garde pour lui les claviers et les souris.
+            // Access 0: Windows keeps keyboards and mice for itself.
             let h = CreateFileW(wide(path).as_ptr(), 0, 3, ptr::null(), 3, 0, ptr::null_mut());
             if h == INVALID { continue; }
             let c = caps(h);
@@ -138,7 +139,7 @@ pub fn capabilities(pid: u16) -> Vec<[u16; 5]> {
     v
 }
 
-/// HIDP_CAPS : usage, page, taille entrée, taille sortie, taille fonction…
+/// HIDP_CAPS: usage, page, input size, output size, feature size…
 unsafe fn caps(h: Handle) -> [u16; 32] {
     let mut pp = ptr::null_mut();
     let mut caps = [0u16; 32];
@@ -151,7 +152,7 @@ pub struct Device {
     ev: Handle,
     sw_id: u8,
     features: Vec<u16>,
-    /// Événements reçus pendant l'attente d'une réponse.
+    /// Events received while waiting for a reply.
     pending: RefCell<VecDeque<[u8; 20]>>,
 }
 unsafe impl Send for Device {}
@@ -163,7 +164,7 @@ impl Drop for Device {
 }
 
 impl Device {
-    /// Ouvre l'interface HID++ du périphérique Logitech `pid` ; None s'il est absent.
+    /// Opens the HID++ interface of Logitech device `pid`; None if missing.
     pub fn open(pid: u16) -> io::Result<Option<Device>> {
         let tag = format!("vid_046d&pid_{pid:04x}");
         for path in interfaces() {
@@ -187,7 +188,7 @@ impl Device {
 
     fn load_features(&mut self) -> io::Result<()> {
         let set = self.call_index(0, 0, &[0, 1])?[0];
-        if set == 0 { return err("HID++ 2.0 non pris en charge"); }
+        if set == 0 { return err(tr(("HID++ 2.0 not supported", "HID++ 2.0 non pris en charge"))); }
         let n = self.call_index(set, 0, &[])?[0];
         for i in 1..=n {
             let r = self.call_index(set, 1, &[i])?;
@@ -207,7 +208,7 @@ impl Device {
                 if e.raw_os_error() != Some(IO_PENDING) { return Err(e); }
                 if WaitForSingleObject(self.ev, ms) == WAIT_TIMEOUT {
                     CancelIoEx(self.h, &mut o);
-                    // Attendre la fin réelle avant de libérer `o` et `buf`.
+                    // Wait for the actual end before freeing `o` and `buf`.
                     if GetOverlappedResult(self.h, &mut o, &mut n, 1) == 0 { return Ok(None); }
                     return Ok(Some(n as usize));
                 }
@@ -217,8 +218,8 @@ impl Device {
         }
     }
 
-    /// Prochain événement spontané de l'appareil ; None si le délai expire
-    /// ou si le message reçu était une réponse.
+    /// Next event sent by the device; None on timeout or if the message
+    /// received was a reply.
     pub fn event(&self, ms: u32) -> io::Result<Option<[u8; 20]>> {
         if let Some(e) = self.pending.borrow_mut().pop_front() { return Ok(Some(e)); }
         Ok(self.read(ms)?.filter(is_event))
@@ -233,15 +234,15 @@ impl Device {
         let mut m = [0u8; 20];
         m[..4].copy_from_slice(&[0x11, 0xFF, idx, func << 4 | self.sw_id]);
         m[4..4 + args.len()].copy_from_slice(args);
-        if self.transfer(m.as_mut_ptr(), true, 1000)?.is_none() { return err("écriture expirée"); }
+        if self.transfer(m.as_mut_ptr(), true, 1000)?.is_none() { return err(tr(("write timed out", "écriture expirée"))); }
         let end = std::time::Instant::now() + std::time::Duration::from_millis(1500);
         loop {
             let left = end.saturating_duration_since(std::time::Instant::now()).as_millis() as u32;
-            let Some(r) = self.read(left)? else { return err("pas de réponse") };
+            let Some(r) = self.read(left)? else { return err(tr(("no reply", "pas de réponse"))) };
             if r[0] != 0x11 { continue; }
-            if r[2] == 0xFF && r[3] == idx && r[4] == m[3] { return err(format!("erreur HID++ {}", r[5])); }
+            if r[2] == 0xFF && r[3] == idx && r[4] == m[3] { return err(t!("HID++ error {}", "erreur HID++ {}", r[5])); }
             if r[2] == idx && r[3] == m[3] { return Ok(r[4..].try_into().unwrap()); }
-            // Ne pas perdre un bouton relâché pendant l'attente.
+            // Do not lose a button released while waiting.
             if is_event(&r) { self.pending.borrow_mut().push_back(r); }
         }
     }
@@ -257,7 +258,7 @@ impl Device {
     pub fn call(&self, feature: u16, func: u8, args: &[u8]) -> io::Result<[u8; 16]> {
         match self.index(feature) {
             Some(i) => self.call_index(i, func, args),
-            None => err(format!("fonction {feature:04x} absente")),
+            None => err(t!("feature {feature:04x} missing", "fonction {feature:04x} absente")),
         }
     }
 }

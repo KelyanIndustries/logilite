@@ -5,7 +5,7 @@ pub const MODEL: Model = Model {
     name: "G213",
     kind: Kind::Keyboard,
     buttons: &[],
-    // La zone 0 couvre tout le clavier ; 1 à 5 vont de gauche à droite.
-    lights: &[Zone { key: "clavier", label: "Clavier", default: "00dcff", id: 0, parts: &[1, 2, 3, 4, 5] }],
+    // Zone 0 covers the whole keyboard; 1 to 5 go from left to right.
+    lights: &[Zone { key: "keyboard", label: ("Keyboard", "Clavier"), default: "00dcff", id: 0, parts: &[1, 2, 3, 4, 5] }],
     custom: None,
 };

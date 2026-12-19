@@ -1,7 +1,7 @@
-//! Appareils pris en charge. Un appareil = un fichier dans ce dossier, plus
-//! une ligne dans `MODELS`. Voir docs/AJOUTER_UN_APPAREIL.md.
+//! Supported devices. One device = one file in this folder, plus one line in
+//! `MODELS`. See docs/ADDING_A_DEVICE.md.
 //!
-//! Rien n'est écrit dans la mémoire permanente : débrancher l'appareil annule tout.
+//! Nothing is written to permanent memory: unplugging a device undoes everything.
 pub mod diagnostic;
 mod g213;
 mod g29;
@@ -10,45 +10,48 @@ mod g502_hero;
 use crate::{
     config::{Config, Light},
     hid::{self, Device},
+    lang::{tr, Text},
 };
 use std::io;
 
-/// Tous les modèles connus. Le premier de chaque type sert d'exemple dans la
-/// fenêtre de réglages quand aucun appareil de ce type n'est branché.
+/// All known models. The first of each kind is the one shown in the settings
+/// window when no device of that kind is connected.
 pub const MODELS: &[&Model] = &[&g502_hero::MODEL, &g213::MODEL, &g29::MODEL];
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind { Mouse, Keyboard, Wheel }
 
 pub struct Model {
-    /// Identifiant USB du produit (le fabricant est toujours 046D).
+    /// USB product ID (the vendor is always 046D).
     pub pid: u16,
     pub name: &'static str,
     pub kind: Kind,
-    /// Boutons réglables d'une souris. Les boutons 1 à 5 restent normaux.
+    /// Configurable mouse buttons. Buttons 1 to 5 keep their normal role.
     pub buttons: &'static [Button],
     pub lights: &'static [Zone],
-    /// Remplace tout le réglage standard, pour un appareil qui ne parle pas
-    /// HID++ 2.0. Renvoie false si l'appareil est absent.
+    /// Replaces the standard code, for a device that does not speak HID++ 2.0.
+    /// Returns false if the device is missing.
     pub custom: Option<fn(&Config) -> io::Result<bool>>,
 }
 
 pub struct Button {
-    /// Numéro donné par `logilite --boutons`, de 6 à 16. Clé : bouton<numéro>.
+    /// Number printed by `logilite --buttons`, 6 to 16. Key: button<number>.
     pub number: u8,
-    pub label: &'static str,
+    /// English, then French.
+    pub label: Text,
 }
 
-/// Zone lumineuse (fonction HID++ 8070).
+/// Light zone (HID++ feature 8070).
 pub struct Zone {
-    /// Clé du fichier de réglages. Deux modèles peuvent partager la même.
+    /// Key in the settings file. Models may share the same one.
     pub key: &'static str,
-    pub label: &'static str,
-    /// Valeur si la clé est absente du fichier.
+    /// English, then French.
+    pub label: Text,
+    /// Value when the key is not in the file.
     pub default: &'static str,
-    /// Numéro de la zone dans l'appareil.
+    /// Zone number in the device.
     pub id: u8,
-    /// Les 5 zones du mode « 5 zones », ou vide si l'appareil n'en a pas.
+    /// The 5 zones of the "5 zones" mode, or empty if the device has none.
     pub parts: &'static [u8],
 }
 
@@ -59,7 +62,7 @@ const LEDS: u16 = 0x8070;
 const ONBOARD: u16 = 0x8100;
 pub const SPY: u16 = 0x8110;
 
-/// Modèles branchés, un seul par type.
+/// Connected models, one per kind.
 pub fn connected() -> Vec<&'static Model> {
     let pids = hid::pids();
     let mut found: Vec<&Model> = vec![];
@@ -69,7 +72,7 @@ pub fn connected() -> Vec<&'static Model> {
     found
 }
 
-/// Modèle branché de ce type, sinon le premier de la liste.
+/// Connected model of this kind, or the first one in the list.
 pub fn model(kind: Kind) -> &'static Model {
     connected().into_iter().find(|m| m.kind == kind).unwrap_or_else(|| MODELS.iter().find(|m| m.kind == kind).unwrap())
 }
@@ -81,7 +84,7 @@ pub fn open_mouse() -> io::Result<Option<Device>> {
     }
 }
 
-/// Toutes les zones lumineuses connues, une seule fois par clé.
+/// All known light zones, once per key.
 pub fn all_lights() -> Vec<&'static Zone> {
     let mut all: Vec<&Zone> = vec![];
     for z in MODELS.iter().flat_map(|m| m.lights) {
@@ -90,26 +93,26 @@ pub fn all_lights() -> Vec<&'static Zone> {
     all
 }
 
-/// Change le DPI et l'affiche sur les voyants de la souris, si elle en a.
+/// Sets the DPI and shows it on the mouse indicator lights, if any.
 pub fn set_dpi(d: &Device, c: &Config, dpi: u16) -> io::Result<()> {
     let [h, l] = dpi.to_be_bytes();
     d.call(DPI, 3, &[0, h, l])?;
-    // Un voyant qui refuse ne doit pas empêcher de changer le DPI.
+    // A failing indicator must not prevent the DPI change.
     if let (true, Some(level)) = (d.has(INDICATOR), dpi_level(&c.dpi, dpi)) { let _ = show_level(d, level); }
     Ok(())
 }
 
-/// Niveau à afficher, de 1 à 5 ; None si ce DPI n'est pas dans la liste.
+/// Level to show, 1 to 5; None if this DPI is not in the list.
 fn dpi_level(list: &[u16], dpi: u16) -> Option<u8> {
     list.iter().position(|d| *d == dpi).map(|i| (i + 1).min(5) as u8)
 }
 
-/// Les commandes viennent de libratbag (MIT) ; niveaux vérifiés sur une G502 HERO.
+/// Commands documented by libratbag (MIT); a G502 HERO accepts levels 1 to 5.
 fn show_level(d: &Device, level: u8) -> io::Result<()> {
     for led in 0..d.call(INDICATOR, 0, &[])?[0] {
-        if d.call(INDICATOR, 1, &[led])?[1] != 2 { continue; } // 2 : voyant de DPI
-        d.call(INDICATOR, 3, &[1])?; // piloté par le PC
-        d.call(INDICATOR, 5, &[led, 0, 2, 0, level])?; // 2 : allumé
+        if d.call(INDICATOR, 1, &[led])?[1] != 2 { continue; } // 2: DPI indicator
+        d.call(INDICATOR, 3, &[1])?; // controlled by the PC
+        d.call(INDICATOR, 5, &[led, 0, 2, 0, level])?; // 2: on
     }
     Ok(())
 }
@@ -135,17 +138,17 @@ fn set_light(d: &Device, zone: u8, light: &Light) -> io::Result<()> {
     for effect in 0..count {
         let r = d.call(LEDS, 2, &[zone, effect])?;
         if u16::from_be_bytes([r[2], r[3]]) == id {
-            let mut a = [0u8; 13]; // zone, effet, 10 paramètres, persistance (0 = volatile)
+            let mut a = [0u8; 13]; // zone, effect, 10 parameters, persistence (0 = volatile)
             a[0] = zone;
             a[1] = effect;
             a[2..2 + params.len()].copy_from_slice(&params);
             return d.call(LEDS, 3, &a).map(drop);
         }
     }
-    Err(io::Error::other("effet lumineux non pris en charge"))
+    Err(io::Error::other(tr(("lighting effect not supported", "effet lumineux non pris en charge"))))
 }
 
-/// Les boutons 1 à 5 restent normaux ; les autres ne font que nous prévenir.
+/// Buttons 1 to 5 stay normal; the others only notify us.
 fn spy_buttons(d: &Device) -> io::Result<()> {
     let mut map = [0u8; 16];
     map[..5].copy_from_slice(&[1, 2, 3, 4, 5]);
@@ -154,12 +157,12 @@ fn spy_buttons(d: &Device) -> io::Result<()> {
 }
 
 impl Model {
-    /// Applique les réglages ; false si l'appareil est absent.
+    /// Applies the settings; false if the device is missing.
     pub fn apply(&self, c: &Config, dpi: u16) -> io::Result<bool> {
         if let Some(f) = self.custom { return f(c); }
         let Some(d) = Device::open(self.pid)? else { return Ok(false) };
         if self.kind == Kind::Mouse {
-            if d.has(ONBOARD) { d.call(ONBOARD, 1, &[2])?; } // mode piloté par le PC
+            if d.has(ONBOARD) { d.call(ONBOARD, 1, &[2])?; } // PC-controlled mode
             if !self.buttons.is_empty() { spy_buttons(&d)?; }
             if d.has(RATE) { d.call(RATE, 2, &[(1000 / c.rate) as u8])?; }
             set_dpi(&d, c, dpi)?;
@@ -177,7 +180,7 @@ impl Model {
     }
 }
 
-/// Rend la main à la mémoire interne des appareils.
+/// Hands control back to the devices' onboard memory.
 pub fn release() {
     for m in connected() {
         if m.custom.is_some() { continue; }
@@ -201,25 +204,25 @@ mod tests {
         assert_eq!(dpi_level(&[1, 2, 3, 4, 5, 6], 6), Some(5));
     }
 
-    /// Vérifie chaque fiche : une erreur ici dit quoi corriger.
+    /// Checks every model: a failure here says what to fix.
     #[test]
     fn models_are_valid() {
         for (i, m) in MODELS.iter().enumerate() {
             let n = m.name;
-            assert!(MODELS[..i].iter().all(|o| o.pid != m.pid), "{n} : pid déjà utilisé");
-            assert!(m.buttons.is_empty() || m.kind == Kind::Mouse, "{n} : boutons réservés aux souris");
+            assert!(MODELS[..i].iter().all(|o| o.pid != m.pid), "{n}: pid already used");
+            assert!(m.buttons.is_empty() || m.kind == Kind::Mouse, "{n}: only mice have buttons");
             for (j, b) in m.buttons.iter().enumerate() {
-                assert!((6..=16).contains(&b.number), "{n} : bouton {} hors de 6 à 16", b.number);
-                assert!(m.buttons[..j].iter().all(|o| o.number != b.number), "{n} : bouton {} en double", b.number);
+                assert!((6..=16).contains(&b.number), "{n}: button {} is not between 6 and 16", b.number);
+                assert!(m.buttons[..j].iter().all(|o| o.number != b.number), "{n}: duplicate button {}", b.number);
             }
-            assert!(m.lights.len() <= 4, "{n} : la fenêtre affiche 4 zones au plus par appareil");
+            assert!(m.lights.len() <= 4, "{n}: the window shows at most 4 lights per device");
             for (j, z) in m.lights.iter().enumerate() {
-                assert!(z.key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'), "{n} : clé « {} »", z.key);
-                assert!(m.lights[..j].iter().all(|o| o.key != z.key), "{n} : clé {} en double", z.key);
-                assert!(matches!(z.parts.len(), 0 | 5), "{n} : parts doit avoir 0 ou 5 zones");
-                assert!(crate::config::parse(&format!("{} = {}", z.key, z.default)).is_ok(), "{n} : défaut de {} invalide", z.key);
+                assert!(z.key.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_'), "{n}: invalid key {:?}", z.key);
+                assert!(m.lights[..j].iter().all(|o| o.key != z.key), "{n}: duplicate key {}", z.key);
+                assert!(matches!(z.parts.len(), 0 | 5), "{n}: parts must have 0 or 5 zones");
+                assert!(crate::config::parse(&format!("{} = {}", z.key, z.default)).is_ok(), "{n}: invalid default for {}", z.key);
                 let first = all_lights().into_iter().find(|o| o.key == z.key).unwrap();
-                assert_eq!(first.default, z.default, "{n} : {} a un autre défaut ailleurs", z.key);
+                assert_eq!(first.default, z.default, "{n}: {} has another default elsewhere", z.key);
             }
         }
         for k in [Kind::Mouse, Kind::Keyboard, Kind::Wheel] { assert!(MODELS.iter().any(|m| m.kind == k)); }

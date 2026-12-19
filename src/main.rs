@@ -1,5 +1,7 @@
-//! logilite : remplaçant léger de G HUB pour G502 HERO, G213 et G29.
+//! logilite: a lightweight G HUB replacement for Logitech gear.
 #![windows_subsystem = "windows"]
+#[macro_use]
+mod lang;
 mod config;
 mod devices;
 mod hid;
@@ -8,6 +10,7 @@ mod win;
 
 use config::{Action, Config, Light};
 use hid::{wide, Device, Handle};
+use lang::tr;
 use std::{
     io,
     ptr::{null, null_mut},
@@ -35,23 +38,23 @@ const WM_SETTINGS: u32 = 0x8003;
 const SYNC_TIMER: usize = 1;
 
 fn config() -> Config {
-    CONFIG.lock().unwrap().clone().expect("réglages chargés au démarrage")
+    CONFIG.lock().unwrap().clone().expect("settings loaded at startup")
 }
 
 fn dpi() -> u16 {
     DPI.load(SeqCst) as u16
 }
 
-/// Applique tous les réglages. Vrai si aucun appareil branché n'a échoué.
+/// Applies all settings. True if no connected device failed.
 fn apply() -> bool {
     let c = config();
     let results: Vec<_> = devices::connected().into_iter().map(|m| (m.name, m.apply(&c, dpi()))).collect();
     let lines: Vec<String> = results
         .iter()
         .filter_map(|(name, r)| match r {
-            Ok(true) => Some(format!("{name} : OK")),
+            Ok(true) => Some(format!("{name}: OK")),
             Ok(false) => None,
-            Err(e) => Some(format!("{name} : {e}")),
+            Err(e) => Some(format!("{name}: {e}")),
         })
         .collect();
     *STATUS.lock().unwrap() = lines.join("\n");
@@ -65,7 +68,7 @@ fn change_dpi(d: &Device, value: u16) {
     }
 }
 
-/// DPI voisin dans la liste ; `cycle` revient au début après le dernier.
+/// Next DPI in the list; `cycle` wraps around after the last one.
 fn step(list: &[u16], now: u16, up: bool, cycle: bool) -> u16 {
     let i = list.iter().position(|d| *d == now).unwrap_or(0);
     list[match (cycle, up) {
@@ -75,7 +78,7 @@ fn step(list: &[u16], now: u16, up: bool, cycle: bool) -> u16 {
     }]
 }
 
-/// Écoute les boutons de la souris jusqu'à ce qu'elle soit débranchée.
+/// Listens to the mouse buttons until it is unplugged.
 fn read_buttons(d: &Device) {
     let Some(spy) = d.index(devices::SPY) else { return };
     let mut held = 0u16;
@@ -110,7 +113,7 @@ fn read_buttons(d: &Device) {
                 }
                 active[b] = c.buttons[b].clone();
             } else {
-                // L'action mémorisée à l'appui, même si les réglages ont changé depuis.
+                // Use the action stored on press, even if settings changed since.
                 match std::mem::replace(&mut active[b], Action::None) {
                     Action::Precision => drop(devices::set_dpi(d, &config(), dpi())),
                     Action::Keys(k) => keys(&k, false),
@@ -149,14 +152,14 @@ fn sync_later(hwnd: Handle, ms: u32) {
 }
 
 fn accent() -> [u8; 3] {
-    match *config().light("clavier") {
+    match *config().light("keyboard") {
         Light::Fixed(c) | Light::Breathe(c, _) => c,
         Light::Zones(z) => z[2],
         _ => [0, 0xDC, 0xFF],
     }
 }
 
-/// Rond de la couleur du clavier ; à libérer avec DestroyIcon.
+/// Dot in the keyboard color; free it with DestroyIcon.
 fn icon() -> Handle {
     let [r, g, b] = accent();
     let mut px = Vec::with_capacity(4096);
@@ -170,7 +173,7 @@ fn icon() -> Handle {
     unsafe { CreateIcon(null_mut(), 32, 32, 1, 32, [0u8; 128].as_ptr(), px.as_ptr()) }
 }
 
-/// Ajoute (0), met à jour (1) ou retire (2) l'icône près de l'horloge.
+/// Adds (0), updates (1) or removes (2) the tray icon.
 fn tray(hwnd: Handle, op: u32) {
     let icon = icon();
     unsafe {
@@ -178,7 +181,7 @@ fn tray(hwnd: Handle, op: u32) {
         n.size = std::mem::size_of::<NotifyIcon>() as u32;
         n.hwnd = hwnd;
         n.id = 1;
-        n.flags = 7; // message, icône, bulle
+        n.flags = 7; // message, icon, tooltip
         n.msg = WM_TRAY;
         n.icon = icon;
         let tip = format!("logilite – {} DPI\n{}", dpi(), STATUS.lock().unwrap());
@@ -201,13 +204,13 @@ fn reload(hwnd: Handle) {
             RETRIES.store(0, SeqCst);
             sync(hwnd);
         }
-        Err(e) => message(&format!("Réglages non appliqués :\n{e}")),
+        Err(e) => message(&t!("Settings not applied:\n{e}", "Réglages non appliqués :\n{e}")),
     }
 }
 
 fn pick_color(hwnd: Handle) {
     let Some([r, g, b]) = choose_color(hwnd, accent()) else { return };
-    match config::save(&[("clavier".into(), format!("{r:02X}{g:02X}{b:02X}"))]) {
+    match config::save(&[("keyboard".into(), format!("{r:02X}{g:02X}{b:02X}"))]) {
         Ok(()) => reload(hwnd),
         Err(e) => message(&e),
     }
@@ -228,14 +231,14 @@ fn menu(hwnd: Handle) {
         let line = || AppendMenuW(m, 0x800, 0, null());
         for (i, d) in c.dpi.iter().enumerate() { add(100 + i, &format!("{d} DPI"), *d == dpi()); }
         line();
-        add(6, "Réglages…", false);
-        add(1, "Couleur du clavier…", false);
-        add(2, "Ouvrir le fichier de réglages", false);
-        add(3, "Recharger", false);
-        add(7, "Diagnostic du matériel", false);
-        add(4, "Lancer avec Windows", autostart());
+        add(6, tr(("Settings…", "Réglages…")), false);
+        add(1, tr(("Keyboard color…", "Couleur du clavier…")), false);
+        add(2, tr(("Open settings file", "Ouvrir le fichier de réglages")), false);
+        add(3, tr(("Reload", "Recharger")), false);
+        add(7, tr(("Hardware diagnostic", "Diagnostic du matériel")), false);
+        add(4, tr(("Start with Windows", "Lancer avec Windows")), autostart());
         line();
-        add(5, "Quitter", false);
+        add(5, tr(("Quit", "Quitter")), false);
         let mut p = [0; 2];
         GetCursorPos(&mut p);
         SetForegroundWindow(hwnd);
@@ -249,7 +252,7 @@ fn menu(hwnd: Handle) {
         7 => open_diagnostic(hwnd),
         3 => reload(hwnd),
         4 => {
-            if !set_autostart(!autostart()) { message("Impossible de modifier le démarrage automatique."); }
+            if !set_autostart(!autostart()) { message(tr(("Could not change automatic startup.", "Impossible de modifier le démarrage automatique."))); }
         }
         6 => open_settings(hwnd),
         5 => {
@@ -264,7 +267,7 @@ fn menu(hwnd: Handle) {
     }
 }
 
-/// Vrai si la notification annonce l'arrivée d'une interface Logitech.
+/// True if the notification announces a new Logitech interface.
 unsafe fn logitech_arrival(w: usize, l: isize) -> bool {
     if w != 0x8000 || l == 0 || *(l as *const u32).add(1) != 5 { return false; }
     let len = (*(l as *const u32) as usize).saturating_sub(28) / 2;
@@ -274,16 +277,16 @@ unsafe fn logitech_arrival(w: usize, l: isize) -> bool {
 
 unsafe extern "system" fn wndproc(h: Handle, m: u32, w: usize, l: isize) -> isize {
     match m {
-        WM_TRAY if l == 0x205 || l == 0x202 => menu(h), // clic droit ou gauche
+        WM_TRAY if l == 0x205 || l == 0x202 => menu(h), // right or left click
         WM_REFRESH => tray(h, 1),
         WM_SETTINGS => open_settings(h),
         WM_TIMER if w == SYNC_TIMER => {
             KillTimer(h, SYNC_TIMER);
             sync(h);
         }
-        // Laisser à l'appareil le temps de démarrer.
+        // Give the device time to start.
         WM_DEVICECHANGE if logitech_arrival(w, l) => sync_later(h, 800),
-        // Sortie de veille.
+        // Resume from sleep.
         WM_POWERBROADCAST if w == 0x12 => {
             sync_later(h, 2000);
             return 1;
@@ -298,14 +301,17 @@ fn resident() {
     unsafe {
         CreateMutexW(null(), 0, wide("Local\\logilite").as_ptr());
         if io::Error::last_os_error().raw_os_error() == Some(183) {
-            // Déjà lancé : on ouvre les réglages de l'instance en cours.
+            // Already running: open the settings of that instance.
             AllowSetForegroundWindow(u32::MAX);
             PostMessageW(FindWindowW(wide("logilite").as_ptr(), null()), WM_SETTINGS, 0, 0);
             return;
         }
         dpi_aware();
         if process_running("lghub_agent.exe") {
-            return message("G HUB est ouvert et pilote les mêmes appareils.\nQuitte G HUB, puis relance logilite.");
+            return message(tr((
+                "G HUB is running and controls the same devices.\nQuit G HUB, then start logilite again.",
+                "G HUB est ouvert et pilote les mêmes appareils.\nQuitte G HUB, puis relance logilite.",
+            )));
         }
         TASKBAR.store(RegisterWindowMessageW(wide("TaskbarCreated").as_ptr()), SeqCst);
         let name = wide("logilite");
@@ -323,7 +329,7 @@ fn resident() {
         };
         RegisterClassW(&class);
         let h = CreateWindowExW(0, name.as_ptr(), name.as_ptr(), 0, 0, 0, 0, 0, null_mut(), null_mut(), null_mut(), null_mut());
-        if h.is_null() { return message("Impossible de créer la fenêtre de logilite."); }
+        if h.is_null() { return message(tr(("Could not create the logilite window.", "Impossible de créer la fenêtre de logilite."))); }
         WINDOW.store(h as isize, SeqCst);
         let filter = DevNotify { size: 32, kind: 5, reserved: 0, guid: hid::HID_GUID, name: [0; 2] };
         RegisterDeviceNotificationW(h, &filter, 0);
@@ -341,19 +347,19 @@ fn resident() {
 
 fn state() -> io::Result<()> {
     let found = devices::connected();
-    if found.is_empty() { println!("Aucun appareil pris en charge n'est branché."); }
-    for m in found { println!("{} : connecté", m.name); }
-    if let Some(d) = devices::open_mouse()? { println!("DPI : {}", devices::get_dpi(&d)?); }
-    println!("G HUB : {}", if process_running("lghub_agent.exe") { "ouvert" } else { "fermé" });
+    if found.is_empty() { println!("{}", tr(("No supported device is connected.", "Aucun appareil pris en charge n'est branché."))); }
+    for m in found { println!("{}", t!("{}: connected", "{} : connecté", m.name)); }
+    if let Some(d) = devices::open_mouse()? { println!("DPI: {}", devices::get_dpi(&d)?); }
+    println!("G HUB: {}", tr(if process_running("lghub_agent.exe") { ("running", "ouvert") } else { ("closed", "fermé") }));
     Ok(())
 }
 
-/// Écrit le diagnostic du matériel à côté des réglages et l'ouvre.
+/// Writes the hardware diagnostic next to the settings and opens it.
 fn open_diagnostic(hwnd: Handle) {
     let file = config::path().with_file_name("diagnostic.txt");
     match std::fs::write(&file, devices::diagnostic::report()) {
         Ok(()) => notepad(hwnd, &file),
-        Err(e) => message(&format!("{} : {e}", file.display())),
+        Err(e) => message(&format!("{}: {e}", file.display())),
     }
 }
 
@@ -370,27 +376,30 @@ fn main() {
             DPI.store(c.dpi_default as u32, SeqCst);
             *CONFIG.lock().unwrap() = Some(c);
         }
-        Err(e) => return message(&format!("Réglages invalides :\n{e}")),
+        Err(e) => return message(&t!("Invalid settings:\n{e}", "Réglages invalides :\n{e}")),
     }
     match arg.as_deref() {
         None => resident(),
-        Some("--appliquer") => {
+        Some("--apply" | "--appliquer") => {
             apply();
             println!("{}", STATUS.lock().unwrap());
         }
-        Some("--etat") => {
-            if let Err(e) = state() { println!("Erreur : {e}"); }
+        Some("--status" | "--etat") => {
+            if let Err(e) = state() { println!("{}", t!("Error: {e}", "Erreur : {e}")); }
         }
         Some("--diagnostic") => print!("{}", devices::diagnostic::report()),
-        Some("--boutons") => {
+        Some("--buttons" | "--boutons") => {
             let running = unsafe { !FindWindowW(wide("logilite").as_ptr(), null()).is_null() };
             if running || process_running("lghub_agent.exe") {
-                println!("Quitte d'abord logilite et G HUB, puis relance cette commande.");
+                println!("{}", tr((
+                    "Quit logilite and G HUB first, then run this command again.",
+                    "Quitte d'abord logilite et G HUB, puis relance cette commande.",
+                )));
             } else if let Err(e) = devices::diagnostic::buttons() {
-                println!("Erreur : {e}");
+                println!("{}", t!("Error: {e}", "Erreur : {e}"));
             }
         }
-        Some(_) => println!("logilite [--appliquer | --etat | --diagnostic | --boutons]"),
+        Some(_) => println!("logilite [--apply | --status | --diagnostic | --buttons]"),
     }
 }
 

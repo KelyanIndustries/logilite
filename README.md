@@ -1,83 +1,87 @@
 # logilite
 
-Un remplaçant léger de Logitech G HUB pour Windows, écrit en Rust. Un seul exe de moins de 1 Mo, une icône près de l'horloge, et c'est tout.
+[Version française](README.fr.md)
+
+A lightweight Logitech G HUB replacement for Windows, written in Rust. A single exe under 1 MB, a tray icon, and that's it.
 
 > [!WARNING]
-> **Cette appli est vibe codée.** Le code a été écrit par une IA (Claude) à partir de mes demandes, pour mon propre matériel. Elle marche chez moi, mais elle n'a pas été testée sur d'autres configurations. Utilise-la à tes risques.
+> **This app is vibe coded.** The code was written by an AI (Claude) from my requests, for my own hardware. It works for me, but it has not been tested on other setups. Use it at your own risk.
 
-## Appareils pris en charge
+## Supported devices
 
-| Appareil | Ce qu'on peut régler |
+| Device | What you can set |
 |---|---|
-| Souris G502 HERO (filaire) | DPI (affiché sur les voyants), fréquence, boutons G6 à G9, molette gauche/droite, éclairage |
-| Clavier G213 | Couleur fixe, 5 zones, cycle de couleurs, respiration |
-| Volant G29 | Angle de rotation (pas encore testé sur un vrai volant) |
+| G502 HERO mouse (wired) | DPI (shown on the indicator lights), polling rate, buttons G6 to G9, wheel tilt, lighting |
+| G213 keyboard | Fixed color, 5 zones, color cycle, breathing |
+| G29 wheel | Rotation angle (not tested on a real wheel yet) |
 
-Les autres appareils Logitech sont ignorés, mais **tu peux ajouter le tien**, même sans savoir coder : le [guide](docs/AJOUTER_UN_APPAREIL.md) contient un prompt à donner à une IA. Il n'y a ni macros complexes, ni profils par jeu.
+Other Logitech devices are ignored, but **you can add yours**, even if you can't code: the [guide](docs/ADDING_A_DEVICE.md) includes a prompt to give to an AI. There are no complex macros and no per-game profiles.
 
-Windows 10 (1703 ou plus récent) ou Windows 11. Pas de version Mac ni Linux : l'appli utilise directement les fonctions de Windows.
+Windows 10 (1703 or later) or Windows 11. There is no Mac or Linux version: the app uses Windows functions directly.
 
 ## Installation
 
-1. Télécharge l'exe depuis la [dernière release](https://github.com/KelyanIndustries/logilite/releases/latest) : `x64` pour presque tous les PC, `arm64` pour les PC ARM (Snapdragon).
-2. Range-le dans un dossier où il restera.
-3. Quitte G HUB depuis son icône près de l'horloge. Les deux pilotent les mêmes appareils, donc logilite refuse de démarrer si G HUB est ouvert.
-4. Lance logilite.
+1. Download the exe from the [latest release](https://github.com/KelyanIndustries/logilite/releases/latest): `x64` for almost every PC, `arm64` for ARM PCs (Snapdragon).
+2. Put it in a folder where it will stay.
+3. Quit G HUB from its tray icon. Both control the same devices, so logilite refuses to start while G HUB is running.
+4. Start logilite.
 
-L'exe n'est pas signé : Windows peut afficher un avertissement SmartScreen au premier lancement.
+The exe is not signed: Windows may show a SmartScreen warning the first time.
 
-Pour le garder au démarrage, coche **Lancer avec Windows** dans le menu de l'icône, et désactive G HUB dans le Gestionnaire des tâches, onglet **Applications de démarrage**.
+To keep it at startup, check **Start with Windows** in the tray menu, and disable G HUB in Task Manager, **Startup apps** tab.
 
-## Réglages
+## Settings
 
-Clique sur l'icône, puis sur **Réglages…**. Relancer l'exe quand logilite tourne déjà ouvre aussi cette fenêtre.
+Click the tray icon, then **Settings…**. Starting the exe again while logilite is running also opens this window.
 
-Tout est enregistré dans `%APPDATA%\logilite\logilite.conf`, un fichier texte commenté que tu peux aussi modifier à la main (menu **Ouvrir le fichier de réglages**, puis **Recharger**).
+The app is in French if Windows is in French, otherwise in English. Set the `LOGILITE_LANG` environment variable to `en` or `fr` to choose.
 
-Pour un bouton, choisis une action dans la liste ou tape un raccourci, par exemple `ctrl+c`, `f13`, `muet` ou `volume_haut`.
+Everything is saved in `%APPDATA%\logilite\logilite.conf`, a commented text file you can also edit by hand (**Open settings file** in the menu, then **Reload**).
 
-Rien n'est écrit dans la mémoire permanente des appareils : quand tu quittes logilite, la souris et le clavier reprennent leur mémoire interne.
+For a button, pick an action from the list or type a shortcut, such as `ctrl+c`, `f13`, `mute` or `volume_up`.
 
-## En ligne de commande
+Nothing is written to the devices' permanent memory: when you quit logilite, the mouse and keyboard go back to their onboard memory.
+
+## Command line
 
 ```
-logilite --etat        affiche les appareils détectés et le DPI actuel
-logilite --appliquer   applique les réglages, puis se ferme
-logilite --diagnostic  décrit le matériel Logitech branché, sans rien modifier
-logilite --boutons     affiche le numéro des boutons pressés sur la souris
+logilite --status      shows the detected devices and the current DPI
+logilite --apply       applies the settings, then exits
+logilite --diagnostic  describes the connected Logitech hardware, without changing anything
+logilite --buttons     prints the number of the mouse buttons you press
 ```
 
-## Compiler
+## Building
 
-Avec [Rust](https://rustup.rs), sans autre dépendance :
+With [Rust](https://rustup.rs) and no other dependency:
 
 ```
 cargo test
 cargo build --release
 ```
 
-L'exe se trouve dans `target/release/logilite.exe`.
+The exe is `target/release/logilite.exe`.
 
-## Contribuer
+## Contributing
 
-La branche `main` est protégée : fais un fork, puis une pull request. Pour un nouvel appareil, suis le [guide](docs/AJOUTER_UN_APPAREIL.md).
+The `main` branch is protected: fork the project, then open a pull request. For a new device, follow the [guide](docs/ADDING_A_DEVICE.md).
 
-## Publier une version
+## Publishing a version
 
-1. Change `version` dans `Cargo.toml`, lance `cargo build` pour mettre `Cargo.lock` à jour, puis fais un commit et pousse-le.
-2. Crée le tag du même numéro et pousse-le :
+1. Change `version` in `Cargo.toml`, run `cargo build` to update `Cargo.lock`, then commit and push.
+2. Create the tag with the same number and push it:
 
 ```
-git tag v0.2.0
-git push origin v0.2.0
+git tag v0.3.0
+git push origin v0.3.0
 ```
 
-GitHub Actions lance les tests, compile les exe x64 et ARM64, puis publie la release avec leurs sommes SHA-256.
+GitHub Actions runs the tests, builds the x64 and ARM64 exes, then publishes the release with their SHA-256 checksums.
 
-## Licence
+## License
 
 [MIT](LICENSE)
 
 ---
 
-Projet indépendant, sans lien avec Logitech. Logitech, G HUB et les noms des appareils appartiennent à Logitech.
+Independent project, not affiliated with Logitech. Logitech, G HUB and the device names belong to Logitech.

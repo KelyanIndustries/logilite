@@ -1,5 +1,5 @@
-# À chaque push ou PR : tests et exe à télécharger depuis la page du build.
-# Sur un tag vX.Y.Z (même version que Cargo.toml) : publie aussi une release.
+# On every push or PR: tests, and exes to download from the build page.
+# On a vX.Y.Z tag (same version as Cargo.toml): also publishes a release.
 name: Build
 
 on:
@@ -30,25 +30,25 @@ jobs:
       run:
         shell: bash
     env:
-      # L'exe ne dépend pas du runtime Visual C++.
+      # The exe does not depend on the Visual C++ runtime.
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v7
-      - name: Vérifier que le tag correspond à Cargo.toml
+      - name: Check that the tag matches Cargo.toml
         if: startsWith(github.ref, 'refs/tags/')
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
           if [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::Le tag $GITHUB_REF_NAME ne correspond pas à la version $version de Cargo.toml"
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
             exit 1
           fi
-      - name: Installer Rust
+      - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
           rustup default stable
-      - name: Tests
+      - name: Test
         run: cargo test --locked --target ${{ matrix.target }}
-      - name: Compiler
+      - name: Build
         run: |
           cargo build --release --locked --target ${{ matrix.target }}
           mkdir dist
@@ -71,7 +71,7 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Publier la release
+      - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -79,9 +79,11 @@ jobs:
           cd dist
           sha256sum *.exe > SHA256SUMS.txt
           cat > ../notes.md <<'NOTES'
-          **Quel fichier prendre ?** `logilite-windows-x64.exe` pour presque tous les PC, `logilite-windows-arm64.exe` pour les PC ARM (Snapdragon).
+          **Which file?** `logilite-windows-x64.exe` for almost every PC, `logilite-windows-arm64.exe` for ARM PCs (Snapdragon).
 
-          Quitte G HUB avant de lancer logilite. L'exe n'est pas signé : Windows peut afficher un avertissement SmartScreen au premier lancement.
+          Quit G HUB before starting logilite. The exe is not signed: Windows may show a SmartScreen warning the first time.
+
+          **En français :** prends `x64` pour presque tous les PC et quitte G HUB avant de lancer logilite. L'appli s'affiche en français si Windows est en français.
           NOTES
           case "$GITHUB_REF_NAME" in *-*) pre=--prerelease ;; *) pre= ;; esac
           gh release create "$GITHUB_REF_NAME" *.exe SHA256SUMS.txt --verify-tag --title "logilite $GITHUB_REF_NAME" --notes-file ../notes.md --generate-notes $pre

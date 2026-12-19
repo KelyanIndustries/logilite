@@ -1,4 +1,4 @@
-//! Déclarations Win32 utilisées par l'icône et l'envoi de touches.
+//! Win32 declarations and small helpers.
 #![allow(non_snake_case)]
 use crate::hid::{wide, Guid, Handle};
 use std::{ffi::c_void, mem::size_of, ptr::null_mut};
@@ -167,13 +167,13 @@ crate::dynamic! { "comctl32.dll":
     fn InitCommonControls() -> ();
 }
 
-/// Affichage net sur les écrans mis à l'échelle. À appeler avant toute fenêtre.
+/// Sharp display on scaled screens. Call it before creating any window.
 pub fn dpi_aware() { unsafe { SetProcessDpiAwarenessContext(-2); } }
 
 pub fn system_dpi() -> u32 { unsafe { GetDpiForSystem() } }
 
-/// Active le style actuel des contrôles pour ce fil. L'exécutable n'a pas de
-/// manifeste (pas de compilateur de ressources) : on emprunte celui de shell32.
+/// Enables modern controls for this thread. The executable has no manifest
+/// (no resource compiler), so we borrow the one in shell32.
 pub fn modern_controls() {
     let dir = format!("{}\\System32", std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into()));
     let (source, dir) = (wide(&format!("{dir}\\shell32.dll")), wide(&dir));
@@ -193,7 +193,7 @@ pub fn warn(owner: Handle, text: &str) {
     unsafe { MessageBoxW(owner, wide(text).as_ptr(), wide("logilite").as_ptr(), 0x30); }
 }
 
-/// Palette de couleurs de Windows ; None si on annule.
+/// Windows color picker; None if cancelled.
 pub fn choose_color(owner: Handle, [r, g, b]: [u8; 3]) -> Option<[u8; 3]> {
     let mut custom = [0xFFFFFFu32; 16];
     let mut c: ChooseColor = unsafe { std::mem::zeroed() };
@@ -201,7 +201,7 @@ pub fn choose_color(owner: Handle, [r, g, b]: [u8; 3]) -> Option<[u8; 3]> {
     c.owner = owner;
     c.rgb = u32::from_le_bytes([r, g, b, 0]);
     c.custom = custom.as_mut_ptr();
-    c.flags = 3; // couleur initiale, palette complète
+    c.flags = 3; // initial color, full palette
     if unsafe { ChooseColorW(&mut c) } == 0 { return None; }
     let [r, g, b, _] = c.rgb.to_le_bytes();
     Some([r, g, b])
@@ -214,7 +214,7 @@ fn autostart_value() -> Vec<u16> {
     wide(&format!("\"{}\"", std::env::current_exe().unwrap_or_default().display()))
 }
 
-/// Vrai si Windows lance cet exécutable à l'ouverture de session.
+/// True if Windows starts this executable at sign-in.
 pub fn autostart() -> bool {
     let mut b = [0u16; 1024];
     let mut n = size_of::<[u16; 1024]>() as u32;
@@ -256,7 +256,7 @@ fn send(i: &[Input]) {
     unsafe { SendInput(i.len() as u32, i.as_ptr(), size_of::<Input>() as i32); }
 }
 
-/// Appuie sur les touches dans l'ordre, ou les relâche dans l'ordre inverse.
+/// Presses keys in order, or releases them in reverse order.
 pub fn keys(vks: &[u16], down: bool) {
     let mut v: Vec<Input> = vks
         .iter()
