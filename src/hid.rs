@@ -1,0 +1,206 @@
+//! Accès HID brut et protocole HID++ 2.0 (messages longs de 20 octets).
+use std::{cell::RefCell, collections::VecDeque, ffi::c_void, io, ptr};
+
+pub type Handle = *mut c_void;
+const INVALID: Handle = -1isize as Handle;
+const IO_PENDING: i32 = 997;
+const WAIT_TIMEOUT: u32 = 258;
+pub const INFINITE: u32 = u32::MAX;
+/// Identifiant logiciel mis dans chaque requête, pour reconnaître nos réponses.
+const SW_ID: u8 = 0x0B;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Guid(pub u32, pub u16, pub u16, pub [u8; 8]);
+pub const HID_GUID: Guid = Guid(0x4d1e55b2, 0xf16f, 0x11cf, [0x88, 0xcb, 0, 0x11, 0x11, 0, 0, 0x30]);
+
+#[repr(C)]
+struct Overlapped { internal: usize, high: usize, offset: u64, event: Handle }
+
+/// Déclare des fonctions chargées à l'exécution : la chaîne GNU minimale
+/// n'a pas de bibliothèque d'import pour ces DLL.
+#[macro_export]
+macro_rules! dynamic {
+    ($dll:literal: $(fn $name:ident($($a:ident: $t:ty),*) -> $r:ty;)*) => {$(
+        #[allow(non_snake_case)]
+        unsafe fn $name($($a: $t),*) -> $r {
+            static ADDR: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+            let f = *ADDR.get_or_init(|| $crate::hid::symbol($dll, concat!(stringify!($name), "\0")));
+            let f: unsafe extern "system" fn($($t),*) -> $r = unsafe { std::mem::transmute(f) };
+            unsafe { f($($a),*) }
+        }
+    )*};
+}
+
+/// Adresse d'une fonction d'une DLL de System32.
+pub fn symbol(dll: &str, name: &str) -> usize {
+    unsafe {
+        let m = LoadLibraryExW(wide(dll).as_ptr(), ptr::null_mut(), 0x800);
+        let p = if m.is_null() { 0 } else { GetProcAddress(m, name.as_ptr()) as usize };
+        assert!(p != 0, "{name} introuvable dans {dll}");
+        p
+    }
+}
+
+dynamic! { "hid.dll":
+    fn HidD_GetPreparsedData(h: Handle, p: *mut *mut c_void) -> u8;
+    fn HidD_FreePreparsedData(p: *mut c_void) -> u8;
+    fn HidP_GetCaps(p: *mut c_void, caps: *mut u16) -> i32;
+}
+dynamic! { "cfgmgr32.dll":
+    fn CM_Get_Device_Interface_List_SizeW(len: *mut u32, g: *const Guid, id: *const u16, flags: u32) -> u32;
+    fn CM_Get_Device_Interface_ListW(g: *const Guid, id: *const u16, buf: *mut u16, len: u32, flags: u32) -> u32;
+}
+#[link(name = "kernel32")]
+extern "system" {
+    fn LoadLibraryExW(n: *const u16, f: Handle, flags: u32) -> Handle;
+    fn GetProcAddress(m: Handle, n: *const u8) -> *const c_void;
+    fn CreateFileW(n: *const u16, access: u32, share: u32, sec: *const c_void, disp: u32, flags: u32, t: Handle) -> Handle;
+    fn CloseHandle(h: Handle) -> i32;
+    fn CreateEventW(sec: *const c_void, manual: i32, initial: i32, name: *const u16) -> Handle;
+    fn ReadFile(h: Handle, buf: *mut u8, n: u32, read: *mut u32, o: *mut Overlapped) -> i32;
+    fn WriteFile(h: Handle, buf: *const u8, n: u32, written: *mut u32, o: *mut Overlapped) -> i32;
+    fn GetOverlappedResult(h: Handle, o: *mut Overlapped, n: *mut u32, wait: i32) -> i32;
+    fn WaitForSingleObject(h: Handle, ms: u32) -> u32;
+    fn CancelIoEx(h: Handle, o: *mut Overlapped) -> i32;
+}
+
+pub fn wide(s: &str) -> Vec<u16> { s.encode_utf16().chain([0]).collect() }
+
+fn err<T>(m: impl Into<String>) -> io::Result<T> { Err(io::Error::other(m.into())) }
+
+fn is_event(r: &[u8; 20]) -> bool { r[0] == 0x11 && r[2] != 0xFF && r[3] & 0x0F == 0 }
+
+/// Écrit un rapport brut (sans HID++) ; false si l'appareil est absent.
+pub fn write_raw(pid: u16, data: &[u8]) -> io::Result<bool> {
+    let tag = format!("vid_046d&pid_{pid:04x}");
+    for path in interfaces().iter().filter(|p| p.to_lowercase().contains(&tag)) {
+        unsafe {
+            let h = CreateFileW(wide(path).as_ptr(), 0xC000_0000, 3, ptr::null(), 3, 0, ptr::null_mut());
+            if h == INVALID { continue; }
+            let mut n = 0;
+            let ok = WriteFile(h, data.as_ptr(), data.len() as u32, &mut n, ptr::null_mut());
+            let e = io::Error::last_os_error();
+            CloseHandle(h);
+            return if ok != 0 { Ok(true) } else { Err(e) };
+        }
+    }
+    Ok(false)
+}
+
+fn interfaces() -> Vec<String> {
+    unsafe {
+        let mut len = 0;
+        if CM_Get_Device_Interface_List_SizeW(&mut len, &HID_GUID, ptr::null(), 0) != 0 { return vec![]; }
+        let mut buf = vec![0u16; len as usize];
+        if CM_Get_Device_Interface_ListW(&HID_GUID, ptr::null(), buf.as_mut_ptr(), len, 0) != 0 { return vec![]; }
+        buf.split(|c| *c == 0).filter(|s| !s.is_empty()).map(String::from_utf16_lossy).collect()
+    }
+}
+
+pub struct Device {
+    h: Handle,
+    ev: Handle,
+    features: Vec<u16>,
+    /// Événements reçus pendant l'attente d'une réponse.
+    pending: RefCell<VecDeque<[u8; 20]>>,
+}
+unsafe impl Send for Device {}
+impl Drop for Device {
+    fn drop(&mut self) { unsafe { CloseHandle(self.h); CloseHandle(self.ev); } }
+}
+
+impl Device {
+    /// Ouvre l'interface HID++ du périphérique Logitech `pid` ; None s'il est absent.
+    pub fn open(pid: u16) -> io::Result<Option<Device>> {
+        let tag = format!("vid_046d&pid_{pid:04x}");
+        for path in interfaces() {
+            if !path.to_lowercase().contains(&tag) { continue; }
+            unsafe {
+                let h = CreateFileW(wide(&path).as_ptr(), 0xC000_0000, 3, ptr::null(), 3, 0x4000_0000, ptr::null_mut());
+                if h == INVALID { continue; }
+                let mut pp = ptr::null_mut();
+                let mut caps = [0u16; 32];
+                if HidD_GetPreparsedData(h, &mut pp) != 0 { HidP_GetCaps(pp, caps.as_mut_ptr()); HidD_FreePreparsedData(pp); }
+                // caps : usage, page, taille entrée, taille sortie
+                if caps[1] < 0xFF00 || caps[2] != 20 || caps[3] != 20 { CloseHandle(h); continue; }
+                let mut d = Device { h, ev: CreateEventW(ptr::null(), 1, 0, ptr::null()), features: vec![0], pending: RefCell::default() };
+                d.load_features()?;
+                return Ok(Some(d));
+            }
+        }
+        Ok(None)
+    }
+
+    fn load_features(&mut self) -> io::Result<()> {
+        let set = self.call_index(0, 0, &[0, 1])?[0];
+        if set == 0 { return err("HID++ 2.0 non pris en charge"); }
+        let n = self.call_index(set, 0, &[])?[0];
+        for i in 1..=n {
+            let r = self.call_index(set, 1, &[i])?;
+            self.features.push(u16::from_be_bytes([r[0], r[1]]));
+        }
+        Ok(())
+    }
+
+    fn transfer(&self, buf: *mut u8, write: bool, ms: u32) -> io::Result<Option<usize>> {
+        unsafe {
+            let mut o = Overlapped { internal: 0, high: 0, offset: 0, event: self.ev };
+            let mut n = 0;
+            let ok = if write { WriteFile(self.h, buf, 20, ptr::null_mut(), &mut o) }
+                     else { ReadFile(self.h, buf, 20, ptr::null_mut(), &mut o) };
+            if ok == 0 {
+                let e = io::Error::last_os_error();
+                if e.raw_os_error() != Some(IO_PENDING) { return Err(e); }
+                if WaitForSingleObject(self.ev, ms) == WAIT_TIMEOUT {
+                    CancelIoEx(self.h, &mut o);
+                    // Attendre la fin réelle avant de libérer `o` et `buf`.
+                    if GetOverlappedResult(self.h, &mut o, &mut n, 1) == 0 { return Ok(None); }
+                    return Ok(Some(n as usize));
+                }
+            }
+            if GetOverlappedResult(self.h, &mut o, &mut n, 1) == 0 { return Err(io::Error::last_os_error()); }
+            Ok(Some(n as usize))
+        }
+    }
+
+    /// Prochain événement spontané de l'appareil ; None si le délai expire
+    /// ou si le message reçu était une réponse.
+    pub fn event(&self, ms: u32) -> io::Result<Option<[u8; 20]>> {
+        if let Some(e) = self.pending.borrow_mut().pop_front() { return Ok(Some(e)); }
+        Ok(self.read(ms)?.filter(is_event))
+    }
+
+    fn read(&self, ms: u32) -> io::Result<Option<[u8; 20]>> {
+        let mut b = [0u8; 20];
+        Ok(self.transfer(b.as_mut_ptr(), false, ms)?.map(|_| b))
+    }
+
+    fn call_index(&self, idx: u8, func: u8, args: &[u8]) -> io::Result<[u8; 16]> {
+        let mut m = [0u8; 20];
+        m[..4].copy_from_slice(&[0x11, 0xFF, idx, func << 4 | SW_ID]);
+        m[4..4 + args.len()].copy_from_slice(args);
+        if self.transfer(m.as_mut_ptr(), true, 1000)?.is_none() { return err("écriture expirée"); }
+        let end = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        loop {
+            let left = end.saturating_duration_since(std::time::Instant::now()).as_millis() as u32;
+            let Some(r) = self.read(left)? else { return err("pas de réponse") };
+            if r[0] != 0x11 { continue; }
+            if r[2] == 0xFF && r[3] == idx && r[4] == m[3] { return err(format!("erreur HID++ {}", r[5])); }
+            if r[2] == idx && r[3] == m[3] { return Ok(r[4..].try_into().unwrap()); }
+            // Ne pas perdre un bouton relâché pendant l'attente.
+            if is_event(&r) { self.pending.borrow_mut().push_back(r); }
+        }
+    }
+
+    pub fn index(&self, feature: u16) -> Option<u8> {
+        self.features.iter().position(|f| *f == feature && feature != 0).map(|i| i as u8)
+    }
+
+    pub fn call(&self, feature: u16, func: u8, args: &[u8]) -> io::Result<[u8; 16]> {
+        match self.index(feature) {
+            Some(i) => self.call_index(i, func, args),
+            None => err(format!("fonction {feature:04x} absente")),
+        }
+    }
+}
