@@ -4,13 +4,14 @@ use super::*;
 use std::fmt::Write;
 
 /// Fonctions HID++ courantes. « oui » : logilite sait s'en servir.
-const FEATURES: [(u16, &str, bool); 27] = [
+const FEATURES: [(u16, &str, bool); 28] = [
     (0x0001, "liste des fonctions", true),
     (0x0003, "version du micrologiciel", false),
     (0x0005, "nom et type", true),
     (0x1000, "batterie", false),
     (0x1001, "tension de batterie", false),
     (0x1004, "batterie unifiée", false),
+    (INDICATOR, "voyants (DPI…)", true),
     (0x1B04, "touches reprogrammables", false),
     (0x1D4B, "état sans fil", false),
     (0x2110, "SmartShift", false),

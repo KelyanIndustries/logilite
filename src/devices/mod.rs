@@ -52,6 +52,7 @@ pub struct Zone {
     pub parts: &'static [u8],
 }
 
+const INDICATOR: u16 = 0x1300;
 const DPI: u16 = 0x2201;
 const RATE: u16 = 0x8060;
 const LEDS: u16 = 0x8070;
@@ -89,9 +90,28 @@ pub fn all_lights() -> Vec<&'static Zone> {
     all
 }
 
-pub fn set_dpi(d: &Device, dpi: u16) -> io::Result<()> {
+/// Change le DPI et l'affiche sur les voyants de la souris, si elle en a.
+pub fn set_dpi(d: &Device, c: &Config, dpi: u16) -> io::Result<()> {
     let [h, l] = dpi.to_be_bytes();
-    d.call(DPI, 3, &[0, h, l]).map(drop)
+    d.call(DPI, 3, &[0, h, l])?;
+    // Un voyant qui refuse ne doit pas empêcher de changer le DPI.
+    if let (true, Some(level)) = (d.has(INDICATOR), dpi_level(&c.dpi, dpi)) { let _ = show_level(d, level); }
+    Ok(())
+}
+
+/// Niveau à afficher, de 1 à 5 ; None si ce DPI n'est pas dans la liste.
+fn dpi_level(list: &[u16], dpi: u16) -> Option<u8> {
+    list.iter().position(|d| *d == dpi).map(|i| (i + 1).min(5) as u8)
+}
+
+/// Les commandes viennent de libratbag (MIT) ; niveaux vérifiés sur une G502 HERO.
+fn show_level(d: &Device, level: u8) -> io::Result<()> {
+    for led in 0..d.call(INDICATOR, 0, &[])?[0] {
+        if d.call(INDICATOR, 1, &[led])?[1] != 2 { continue; } // 2 : voyant de DPI
+        d.call(INDICATOR, 3, &[1])?; // piloté par le PC
+        d.call(INDICATOR, 5, &[led, 0, 2, 0, level])?; // 2 : allumé
+    }
+    Ok(())
 }
 
 pub fn get_dpi(d: &Device) -> io::Result<u16> {
@@ -142,7 +162,7 @@ impl Model {
             if d.has(ONBOARD) { d.call(ONBOARD, 1, &[2])?; } // mode piloté par le PC
             if !self.buttons.is_empty() { spy_buttons(&d)?; }
             if d.has(RATE) { d.call(RATE, 2, &[(1000 / c.rate) as u8])?; }
-            set_dpi(&d, dpi)?;
+            set_dpi(&d, c, dpi)?;
         }
         if !self.lights.is_empty() { d.call(LEDS, 8, &[1, 1])?; }
         for z in self.lights {
@@ -164,6 +184,7 @@ pub fn release() {
         let Ok(Some(d)) = Device::open(m.pid) else { continue };
         if !m.buttons.is_empty() { let _ = d.call(SPY, 2, &[]); }
         if !m.lights.is_empty() { let _ = d.call(LEDS, 8, &[0, 0]); }
+        if d.has(INDICATOR) { let _ = d.call(INDICATOR, 3, &[0]); }
         if m.kind == Kind::Mouse && d.has(ONBOARD) { let _ = d.call(ONBOARD, 1, &[1]); }
     }
 }
@@ -171,6 +192,14 @@ pub fn release() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dpi_levels() {
+        let l = [1300, 2400, 3200, 6400];
+        assert_eq!(l.map(|d| dpi_level(&l, d)), [Some(1), Some(2), Some(3), Some(4)]);
+        assert_eq!(dpi_level(&l, 800), None);
+        assert_eq!(dpi_level(&[1, 2, 3, 4, 5, 6], 6), Some(5));
+    }
 
     /// Vérifie chaque fiche : une erreur ici dit quoi corriger.
     #[test]

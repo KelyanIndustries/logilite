@@ -9,7 +9,7 @@ Un remplaçant léger de Logitech G HUB pour Windows, écrit en Rust. Un seul ex
 
 | Appareil | Ce qu'on peut régler |
 |---|---|
-| Souris G502 HERO (filaire) | DPI, fréquence, boutons G6 à G9, molette gauche/droite, éclairage |
+| Souris G502 HERO (filaire) | DPI (affiché sur les voyants), fréquence, boutons G6 à G9, molette gauche/droite, éclairage |
 | Clavier G213 | Couleur fixe, 5 zones, cycle de couleurs, respiration |
 | Volant G29 | Angle de rotation (pas encore testé sur un vrai volant) |
 

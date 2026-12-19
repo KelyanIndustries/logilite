@@ -1,13 +1,25 @@
 //! Accès HID brut et protocole HID++ 2.0 (messages longs de 20 octets).
-use std::{cell::RefCell, collections::VecDeque, ffi::c_void, io, ptr};
+use std::{cell::RefCell, collections::VecDeque, ffi::c_void, io, ptr, sync::Mutex};
 
 pub type Handle = *mut c_void;
 const INVALID: Handle = -1isize as Handle;
 const IO_PENDING: i32 = 997;
 const WAIT_TIMEOUT: u32 = 258;
 pub const INFINITE: u32 = u32::MAX;
-/// Identifiant logiciel mis dans chaque requête, pour reconnaître nos réponses.
-const SW_ID: u8 = 0x0B;
+/// Identifiants logiciels en cours d'utilisation (un bit chacun).
+static SW_IDS: Mutex<u16> = Mutex::new(0);
+
+/// Réserve l'identifiant mis dans chaque requête d'une connexion. Windows
+/// envoie les réponses à toutes les connexions ouvertes : avec le même
+/// identifiant, l'une prendrait la réponse de l'autre. Les commandes comme
+/// --etat ont leur propre plage, car l'icône peut tourner en même temps.
+fn take_sw_id() -> io::Result<u8> {
+    let range = if std::env::args_os().len() > 1 { 1..8 } else { 8..16 };
+    let mut used = SW_IDS.lock().unwrap();
+    let Some(id) = range.into_iter().find(|i| *used >> i & 1 == 0) else { return err("trop de connexions ouvertes") };
+    *used |= 1 << id;
+    Ok(id)
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -137,13 +149,17 @@ unsafe fn caps(h: Handle) -> [u16; 32] {
 pub struct Device {
     h: Handle,
     ev: Handle,
+    sw_id: u8,
     features: Vec<u16>,
     /// Événements reçus pendant l'attente d'une réponse.
     pending: RefCell<VecDeque<[u8; 20]>>,
 }
 unsafe impl Send for Device {}
 impl Drop for Device {
-    fn drop(&mut self) { unsafe { CloseHandle(self.h); CloseHandle(self.ev); } }
+    fn drop(&mut self) {
+        unsafe { CloseHandle(self.h); CloseHandle(self.ev); }
+        *SW_IDS.lock().unwrap() &= !(1 << self.sw_id);
+    }
 }
 
 impl Device {
@@ -157,7 +173,11 @@ impl Device {
                 if h == INVALID { continue; }
                 let caps = caps(h);
                 if caps[1] < 0xFF00 || caps[2] != 20 || caps[3] != 20 { CloseHandle(h); continue; }
-                let mut d = Device { h, ev: CreateEventW(ptr::null(), 1, 0, ptr::null()), features: vec![0], pending: RefCell::default() };
+                let sw_id = match take_sw_id() {
+                    Ok(id) => id,
+                    Err(e) => { CloseHandle(h); return Err(e); }
+                };
+                let mut d = Device { h, sw_id, ev: CreateEventW(ptr::null(), 1, 0, ptr::null()), features: vec![0], pending: RefCell::default() };
                 d.load_features()?;
                 return Ok(Some(d));
             }
@@ -211,7 +231,7 @@ impl Device {
 
     fn call_index(&self, idx: u8, func: u8, args: &[u8]) -> io::Result<[u8; 16]> {
         let mut m = [0u8; 20];
-        m[..4].copy_from_slice(&[0x11, 0xFF, idx, func << 4 | SW_ID]);
+        m[..4].copy_from_slice(&[0x11, 0xFF, idx, func << 4 | self.sw_id]);
         m[4..4 + args.len()].copy_from_slice(args);
         if self.transfer(m.as_mut_ptr(), true, 1000)?.is_none() { return err("écriture expirée"); }
         let end = std::time::Instant::now() + std::time::Duration::from_millis(1500);
@@ -239,5 +259,19 @@ impl Device {
             Some(i) => self.call_index(i, func, args),
             None => err(format!("fonction {feature:04x} absente")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sw_ids_are_unique() {
+        let ids: Vec<u8> = (0..7).map(|_| take_sw_id().unwrap()).collect();
+        for (i, id) in ids.iter().enumerate() {
+            assert!((1..16).contains(id) && !ids[..i].contains(id));
+        }
+        for id in ids { *SW_IDS.lock().unwrap() &= !(1 << id); }
     }
 }

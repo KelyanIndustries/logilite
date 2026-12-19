@@ -59,7 +59,7 @@ fn apply() -> bool {
 }
 
 fn change_dpi(d: &Device, value: u16) {
-    if devices::set_dpi(d, value).is_ok() {
+    if devices::set_dpi(d, &config(), value).is_ok() {
         DPI.store(value as u32, SeqCst);
         unsafe { PostMessageW(WINDOW.load(SeqCst) as Handle, WM_REFRESH, 0, 0); }
     }
@@ -102,7 +102,7 @@ fn read_buttons(d: &Device) {
                     Action::DpiUp => change_dpi(d, step(&c.dpi, dpi(), true, false)),
                     Action::DpiDown => change_dpi(d, step(&c.dpi, dpi(), false, false)),
                     Action::DpiCycle => change_dpi(d, step(&c.dpi, dpi(), true, true)),
-                    Action::Precision => drop(devices::set_dpi(d, c.dpi_precision)),
+                    Action::Precision => drop(devices::set_dpi(d, &c, c.dpi_precision)),
                     Action::ScrollLeft => hscroll(-120),
                     Action::ScrollRight => hscroll(120),
                     Action::Keys(k) => keys(k, true),
@@ -112,7 +112,7 @@ fn read_buttons(d: &Device) {
             } else {
                 // L'action mémorisée à l'appui, même si les réglages ont changé depuis.
                 match std::mem::replace(&mut active[b], Action::None) {
-                    Action::Precision => drop(devices::set_dpi(d, dpi())),
+                    Action::Precision => drop(devices::set_dpi(d, &config(), dpi())),
                     Action::Keys(k) => keys(&k, false),
                     _ => {}
                 }
