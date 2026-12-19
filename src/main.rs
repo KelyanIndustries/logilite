@@ -3,6 +3,7 @@
 mod config;
 mod devices;
 mod hid;
+mod ui;
 mod win;
 
 use config::{Action, Config, Light};
@@ -30,6 +31,7 @@ const WM_POWERBROADCAST: u32 = 0x218;
 const WM_TIMER: u32 = 0x113;
 const WM_TRAY: u32 = 0x8001;
 const WM_REFRESH: u32 = 0x8002;
+const WM_SETTINGS: u32 = 0x8003;
 const SYNC_TIMER: usize = 1;
 
 fn config() -> Config {
@@ -162,8 +164,8 @@ fn accent() -> [u8; 3] {
     }
 }
 
-/// Ajoute (0), met à jour (1) ou retire (2) l'icône près de l'horloge.
-fn tray(hwnd: Handle, op: u32) {
+/// Rond de la couleur du clavier ; à libérer avec DestroyIcon.
+fn icon() -> Handle {
     let [r, g, b] = accent();
     let mut px = Vec::with_capacity(4096);
     for y in 0..32i32 {
@@ -173,8 +175,13 @@ fn tray(hwnd: Handle, op: u32) {
             px.extend(if d < 9.0 { [b, g, r, a] } else { [40, 34, 30, a] });
         }
     }
+    unsafe { CreateIcon(null_mut(), 32, 32, 1, 32, [0u8; 128].as_ptr(), px.as_ptr()) }
+}
+
+/// Ajoute (0), met à jour (1) ou retire (2) l'icône près de l'horloge.
+fn tray(hwnd: Handle, op: u32) {
+    let icon = icon();
     unsafe {
-        let icon = CreateIcon(null_mut(), 32, 32, 1, 32, [0u8; 128].as_ptr(), px.as_ptr());
         let mut n: NotifyIcon = std::mem::zeroed();
         n.size = std::mem::size_of::<NotifyIcon>() as u32;
         n.hwnd = hwnd;
@@ -190,13 +197,14 @@ fn tray(hwnd: Handle, op: u32) {
 }
 
 fn message(text: &str) {
-    unsafe { MessageBoxW(null_mut(), wide(text).as_ptr(), wide("logilite").as_ptr(), 0x30); }
+    warn(null_mut(), text);
 }
 
 fn reload(hwnd: Handle) {
     match config::load() {
         Ok(c) => {
-            if !c.dpi.contains(&dpi()) { DPI.store(c.dpi_default as u32, SeqCst); }
+            if !c.dpi.contains(&dpi()) || c.dpi_default != config().dpi_default { DPI.store(c.dpi_default as u32, SeqCst); }
+            ui::refresh(&c);
             *CONFIG.lock().unwrap() = Some(c);
             RETRIES.store(0, SeqCst);
             sync(hwnd);
@@ -206,20 +214,18 @@ fn reload(hwnd: Handle) {
 }
 
 fn pick_color(hwnd: Handle) {
-    let [r, g, b] = accent();
-    let mut custom = [0xFFFFFFu32; 16];
-    let mut c: ChooseColor = unsafe { std::mem::zeroed() };
-    c.size = std::mem::size_of::<ChooseColor>() as u32;
-    c.owner = hwnd;
-    c.rgb = u32::from_le_bytes([r, g, b, 0]);
-    c.custom = custom.as_mut_ptr();
-    c.flags = 3; // couleur initiale, palette complète
-    if unsafe { ChooseColorW(&mut c) } == 0 { return; }
-    let [r, g, b, _] = c.rgb.to_le_bytes();
-    match config::set("clavier", &format!("{r:02X}{g:02X}{b:02X}")) {
+    let Some([r, g, b]) = choose_color(hwnd, accent()) else { return };
+    match config::save(&[("clavier".into(), format!("{r:02X}{g:02X}{b:02X}"))]) {
         Ok(()) => reload(hwnd),
         Err(e) => message(&e),
     }
+}
+
+fn open_settings(hwnd: Handle) {
+    ui::open(hwnd, |h| {
+        reload(h);
+        STATUS.lock().unwrap().clone()
+    });
 }
 
 fn menu(hwnd: Handle) {
@@ -230,8 +236,9 @@ fn menu(hwnd: Handle) {
         let line = || AppendMenuW(m, 0x800, 0, null());
         for (i, d) in c.dpi.iter().enumerate() { add(100 + i, &format!("{d} DPI"), *d == dpi()); }
         line();
+        add(6, "Réglages…", false);
         add(1, "Couleur du clavier…", false);
-        add(2, "Ouvrir les réglages", false);
+        add(2, "Ouvrir le fichier de réglages", false);
         add(3, "Recharger", false);
         add(4, "Lancer avec Windows", autostart());
         line();
@@ -253,6 +260,7 @@ fn menu(hwnd: Handle) {
         4 => {
             if !set_autostart(!autostart()) { message("Impossible de modifier le démarrage automatique."); }
         }
+        6 => open_settings(hwnd),
         5 => {
             tray(hwnd, 2);
             devices::release();
@@ -277,6 +285,7 @@ unsafe extern "system" fn wndproc(h: Handle, m: u32, w: usize, l: isize) -> isiz
     match m {
         WM_TRAY if l == 0x205 || l == 0x202 => menu(h), // clic droit ou gauche
         WM_REFRESH => tray(h, 1),
+        WM_SETTINGS => open_settings(h),
         WM_TIMER if w == SYNC_TIMER => {
             KillTimer(h, SYNC_TIMER);
             sync(h);
@@ -297,7 +306,13 @@ unsafe extern "system" fn wndproc(h: Handle, m: u32, w: usize, l: isize) -> isiz
 fn resident() {
     unsafe {
         CreateMutexW(null(), 0, wide("Local\\logilite").as_ptr());
-        if io::Error::last_os_error().raw_os_error() == Some(183) { return; } // déjà lancé
+        if io::Error::last_os_error().raw_os_error() == Some(183) {
+            // Déjà lancé : on ouvre les réglages de l'instance en cours.
+            AllowSetForegroundWindow(u32::MAX);
+            PostMessageW(FindWindowW(wide("logilite").as_ptr(), null()), WM_SETTINGS, 0, 0);
+            return;
+        }
+        dpi_aware();
         if process_running("lghub_agent.exe") {
             return message("G HUB est ouvert et pilote les mêmes appareils.\nQuitte G HUB, puis relance logilite.");
         }
@@ -324,7 +339,12 @@ fn resident() {
         tray(h, 0);
         sync(h);
         let mut m: Msg = std::mem::zeroed();
-        while GetMessageW(&mut m, null_mut(), 0, 0) > 0 { DispatchMessageW(&m); }
+        while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+            if !ui::dialog_message(&m) {
+                TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+        }
     }
 }
 

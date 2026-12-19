@@ -42,11 +42,15 @@ pub fn load() -> Result<Config, String> {
     parse(&text)
 }
 
-/// Remplace la valeur d'une clé dans le fichier, sans toucher au reste.
-pub fn set(key: &str, value: &str) -> Result<(), String> {
+/// Remplace des valeurs dans le fichier, sans toucher au reste.
+/// Rien n'est écrit si le résultat n'est pas valide.
+pub fn save(edits: &[(String, String)]) -> Result<(), String> {
     let p = path();
-    let text = fs::read_to_string(&p).map_err(|e| e.to_string())?;
-    fs::write(&p, replace(&text, key, value)).map_err(|e| e.to_string())
+    let old = fs::read_to_string(&p).map_err(|e| e.to_string())?;
+    let new = edits.iter().fold(old.clone(), |t, (k, v)| replace(&t, k, v));
+    parse(&new)?;
+    if new == old { return Ok(()); }
+    fs::write(&p, new).map_err(|e| e.to_string())
 }
 
 fn replace(text: &str, key: &str, value: &str) -> String {
@@ -54,12 +58,14 @@ fn replace(text: &str, key: &str, value: &str) -> String {
     let mut out: Vec<String> = text
         .lines()
         .map(|l| {
-            let k = l.split('#').next().unwrap().split_once('=').map(|(k, _)| k.trim().to_lowercase());
-            if k.as_deref() == Some(key) {
-                found = true;
-                format!("{key} = {value}")
-            } else {
-                l.into()
+            let (body, note) = l.split_at(l.find('#').unwrap_or(l.len()));
+            match body.split_once('=') {
+                Some((k, v)) if k.trim_start_matches('\u{feff}').trim().to_lowercase() == key => {
+                    found = true;
+                    if v.trim().to_lowercase() == value.to_lowercase() { return l.into(); }
+                    format!("{key} = {value}{}{note}", if note.is_empty() { "" } else { "  " })
+                }
+                _ => l.into(),
             }
         })
         .collect();
@@ -152,16 +158,41 @@ fn key(s: &str) -> Result<u16, String> {
     if let [c] = s.as_bytes() {
         if c.is_ascii_alphanumeric() { return Ok(c.to_ascii_uppercase() as u16); }
     }
-    Ok(match s {
-        "ctrl" => 0xA2, "maj" => 0xA0, "alt" => 0xA4, "win" => 0x5B,
-        "entree" => 0x0D, "echap" => 0x1B, "tab" => 0x09, "espace" => 0x20,
-        "suppr" => 0x2E, "retour" => 0x08, "inser" => 0x2D, "impr" => 0x2C,
-        "debut" => 0x24, "fin" => 0x23, "page_haut" => 0x21, "page_bas" => 0x22,
-        "gauche" => 0x25, "haut" => 0x26, "droite" => 0x27, "bas" => 0x28,
-        "muet" => 0xAD, "volume_bas" => 0xAE, "volume_haut" => 0xAF,
-        "lecture" => 0xB3, "piste_suivante" => 0xB0, "piste_precedente" => 0xB1,
-        _ => return Err(format!("action ou touche inconnue : « {s} »")),
-    })
+    KEYS.iter().find(|k| k.0 == s).map(|k| k.1).ok_or(format!("action ou touche inconnue : « {s} »"))
+}
+
+const KEYS: [(&str, u16); 26] = [
+    ("ctrl", 0xA2), ("maj", 0xA0), ("alt", 0xA4), ("win", 0x5B),
+    ("entree", 0x0D), ("echap", 0x1B), ("tab", 0x09), ("espace", 0x20),
+    ("suppr", 0x2E), ("retour", 0x08), ("inser", 0x2D), ("impr", 0x2C),
+    ("debut", 0x24), ("fin", 0x23), ("page_haut", 0x21), ("page_bas", 0x22),
+    ("gauche", 0x25), ("haut", 0x26), ("droite", 0x27), ("bas", 0x28),
+    ("muet", 0xAD), ("volume_bas", 0xAE), ("volume_haut", 0xAF),
+    ("lecture", 0xB3), ("piste_suivante", 0xB0), ("piste_precedente", 0xB1),
+];
+
+impl Action {
+    /// Écriture de l'action dans le fichier de réglages.
+    pub fn text(&self) -> String {
+        match self {
+            Action::None => "rien".into(),
+            Action::DpiUp => "dpi+".into(),
+            Action::DpiDown => "dpi-".into(),
+            Action::DpiCycle => "dpi_cycle".into(),
+            Action::Precision => "precision".into(),
+            Action::ScrollLeft => "defile_gauche".into(),
+            Action::ScrollRight => "defile_droite".into(),
+            Action::Keys(k) => k.iter().map(|&k| key_name(k)).collect::<Vec<_>>().join("+"),
+        }
+    }
+}
+
+fn key_name(vk: u16) -> String {
+    match KEYS.iter().find(|k| k.1 == vk) {
+        Some(k) => k.0.into(),
+        None if (0x70..=0x87).contains(&vk) => format!("f{}", vk - 0x6F),
+        None => (vk as u8 as char).to_lowercase().to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -194,8 +225,17 @@ mod tests {
     }
 
     #[test]
+    fn actions_round_trip() {
+        for s in ["rien", "dpi+", "dpi-", "dpi_cycle", "precision", "defile_gauche", "defile_droite", "ctrl+maj+a", "win+7", "f1", "f24"] {
+            assert_eq!(action(s).unwrap().text(), s);
+        }
+        for (name, _) in KEYS { assert_eq!(action(name).unwrap().text(), name); }
+    }
+
+    #[test]
     fn replaces_only_the_key() {
-        assert_eq!(replace("# clavier = x\nclavier = a # b\ndpi = 800\n", "clavier", "c"), "# clavier = x\nclavier = c\ndpi = 800\n");
+        assert_eq!(replace("# clavier = x\nclavier = a # b\ndpi = 800\n", "clavier", "c"), "# clavier = x\nclavier = c  # b\ndpi = 800\n");
+        assert_eq!(replace("clavier = AB  # b\n", "clavier", "ab"), "clavier = AB  # b\n");
         assert_eq!(replace("dpi = 800\n", "clavier", "c"), "dpi = 800\nclavier = c\n");
     }
 }

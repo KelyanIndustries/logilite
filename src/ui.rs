@@ -1,0 +1,351 @@
+//! Fenêtre de réglages native. Elle n'existe que lorsqu'elle est ouverte.
+use crate::{
+    config::{self, Config, Light},
+    hid::{wide, Handle},
+    win::*,
+};
+use std::{
+    cell::Cell,
+    ptr::{null, null_mut},
+};
+
+const APPLY: i32 = 1; // Entrée
+const CLOSE: i32 = 2; // Échap
+const STATUS: i32 = 3;
+const DPI: i32 = 10;
+const DPI_DEFAULT: i32 = 11;
+const DPI_PRECISION: i32 = 12;
+const RATE: i32 = 13;
+const WHEEL: i32 = 14;
+const BUTTON: i32 = 20; // + numéro du bouton
+const LIGHT: i32 = 100; // + 20 par éclairage, puis les décalages ci-dessous
+const MODE: i32 = 0;
+const PERIOD: i32 = 1;
+const SWATCH: i32 = 2; // 5 couleurs
+const PERIOD_LABEL: i32 = 7;
+
+const RATES: [&str; 4] = ["125", "250", "500", "1000"];
+const LIGHTS: [(&str, &str); 3] = [("clavier", "Clavier"), ("souris_dpi", "Souris : DPI"), ("souris_logo", "Souris : logo")];
+const MODES: [&str; 5] = ["Éteint", "Couleur fixe", "Cycle de couleurs", "Respiration", "5 zones"];
+const BUTTONS: [&str; 6] = ["G6", "G7", "G8", "G9", "Molette à droite", "Molette à gauche"];
+const ACTIONS: [(&str, &str); 7] = [
+    ("rien", "Rien"),
+    ("dpi+", "DPI suivant"),
+    ("dpi-", "DPI précédent"),
+    ("dpi_cycle", "DPI en boucle"),
+    ("precision", "Précision (maintenir)"),
+    ("defile_gauche", "Défiler à gauche"),
+    ("defile_droite", "Défiler à droite"),
+];
+
+/// Applique les réglages enregistrés et renvoie l'état des appareils.
+type Saved = fn(Handle) -> String;
+
+thread_local! {
+    static WINDOW: Cell<Handle> = const { Cell::new(null_mut()) };
+    static OWNER: Cell<(Handle, Option<Saved>)> = const { Cell::new((null_mut(), None)) };
+    static COLORS: Cell<[[u8; 3]; 15]> = const { Cell::new([[255; 3]; 15]) };
+    static READY: Cell<bool> = const { Cell::new(false) };
+}
+
+fn item(id: i32) -> Handle { unsafe { GetDlgItem(WINDOW.get(), id) } }
+
+fn text(id: i32) -> String {
+    let mut b = [0u16; 256];
+    let n = unsafe { GetWindowTextW(item(id), b.as_mut_ptr(), 256) };
+    String::from_utf16_lossy(&b[..n as usize]).trim().to_string()
+}
+
+fn set_text(id: i32, s: &str) { unsafe { SetWindowTextW(item(id), wide(s).as_ptr()); } }
+
+fn selected(id: i32) -> usize { unsafe { SendMessageW(item(id), 0x147, 0, 0) as usize } }
+
+fn select(id: i32, i: usize) { unsafe { SendMessageW(item(id), 0x14E, i, 0); } }
+
+/// Ouvre la fenêtre, ou la ramène devant si elle l'est déjà.
+pub fn open(owner: Handle, saved: Saved) {
+    unsafe {
+        if WINDOW.get().is_null() {
+            let c = match config::load() {
+                Ok(c) => c,
+                Err(e) => return warn(owner, &format!("Le fichier de réglages contient une erreur :\n{e}")),
+            };
+            if !READY.replace(true) {
+                modern_controls();
+                let mut class: WndClass = WndClass {
+                    style: 0, proc_: wndproc, cls: 0, wnd: 0, inst: null_mut(), icon: null_mut(),
+                    cursor: LoadCursorW(null_mut(), 32512), brush: 16 as Handle, menu: null(), name: null(),
+                };
+                let name = wide("logilite_reglages");
+                class.name = name.as_ptr();
+                RegisterClassW(&class);
+            }
+            OWNER.set((owner, Some(saved)));
+            build();
+            if WINDOW.get().is_null() { return warn(owner, "Impossible d'ouvrir la fenêtre de réglages."); }
+            fill(&c);
+        }
+        let h = WINDOW.get();
+        ShowWindow(h, 9);
+        SetForegroundWindow(h);
+    }
+}
+
+/// Relit les réglages si la fenêtre est ouverte.
+pub fn refresh(c: &Config) {
+    if !WINDOW.get().is_null() { fill(c); }
+}
+
+/// Gère Tab, Entrée et Échap ; vrai si le message est déjà traité.
+pub fn dialog_message(m: &Msg) -> bool {
+    let h = WINDOW.get();
+    !h.is_null() && unsafe { IsDialogMessageW(h, m) != 0 }
+}
+
+unsafe fn build() {
+    const STYLE: u32 = 0x00CA_0000; // titre, menu système, réduction
+    let dpi = system_dpi() as i32;
+    let px = |v: i32| v * dpi / 96;
+    let mut r = [0, 0, px(636), px(462)];
+    AdjustWindowRectEx(&mut r, STYLE, 0, 0);
+    let h = CreateWindowExW(
+        0, wide("logilite_reglages").as_ptr(), wide("Réglages de logilite").as_ptr(), STYLE,
+        i32::MIN, i32::MIN, r[2] - r[0], r[3] - r[1], null_mut(), null_mut(), null_mut(), null_mut(),
+    );
+    WINDOW.set(h);
+    if h.is_null() { return; }
+    let font = CreateFontW(-px(12), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, wide("Segoe UI").as_ptr());
+    SetWindowLongPtrW(h, -21, font as isize); // libérée à la fermeture
+    SendMessageW(h, 0x80, 0, crate::icon() as isize);
+
+    let add = |class: &str, t: &str, style: u32, ex: u32, id: i32, [x, y, w, hh]: [i32; 4]| {
+        let c = CreateWindowExW(
+            ex, wide(class).as_ptr(), wide(t).as_ptr(), 0x5000_0000 | style,
+            px(x), px(y), px(w), px(hh), h, id as usize as Handle, null_mut(), null_mut(),
+        );
+        SendMessageW(c, 0x30, font as usize, 0);
+        c
+    };
+    let label = |t: &str, id, x, y, w| { add("STATIC", t, 0x200, 0, id, [x, y, w, 24]); };
+    let edit = |id, x, y, w| { add("EDIT", "", 0x1_0080, 0x200, id, [x, y, w, 24]); };
+    let combo = |id, x, y, w, editable: bool, items: &[&str]| {
+        let c = add("COMBOBOX", "", 0x21_0000 | if editable { 0x42 } else { 3 }, 0, id, [x, y, w, 240]);
+        for i in items { SendMessageW(c, 0x143, 0, wide(i).as_ptr() as isize); }
+    };
+    let group = |t: &str, r| { add("BUTTON", t, 7, 0, -1, r); };
+
+    group("Souris G502 HERO", [12, 8, 300, 400]);
+    for (i, (t, id)) in [("DPI disponibles", DPI), ("DPI au démarrage", DPI_DEFAULT), ("DPI de précision", DPI_PRECISION)].iter().enumerate() {
+        let y = 32 + 30 * i as i32;
+        label(t, -1, 24, y, 116);
+        edit(*id, 144, y, 156);
+    }
+    label("Fréquence (Hz)", -1, 24, 122, 116);
+    combo(RATE, 144, 122, 156, false, &RATES);
+    let actions = ACTIONS.map(|a| a.1);
+    for (i, t) in BUTTONS.iter().enumerate() {
+        let y = 164 + 30 * i as i32;
+        label(t, -1, 24, y, 116);
+        combo(BUTTON + 6 + i as i32, 144, y, 156, true, &actions);
+    }
+    add("STATIC", "Tu peux aussi taper un raccourci dans la case :\nctrl+c, f13, muet, lecture, volume_haut…", 0, 0, -1, [24, 354, 276, 40]);
+
+    group("Éclairage", [324, 8, 300, 254]);
+    for (i, (_, t)) in LIGHTS.iter().enumerate() {
+        let (y, id) = (32 + 74 * i as i32, LIGHT + 20 * i as i32);
+        label(t, -1, 336, y, 90);
+        combo(id + MODE, 430, y, 182, false, if i == 0 { &MODES } else { &MODES[..4] });
+        for s in 0..if i == 0 { 5 } else { 1 } {
+            add("BUTTON", "Couleur", 0x1_000B, 0, id + SWATCH + s, [430 + 37 * s, y + 32, 34, 24]);
+        }
+        label("Durée (ms)", id + PERIOD_LABEL, 478, y + 32, 68);
+        edit(id + PERIOD, 550, y + 32, 62);
+    }
+
+    group("Volant G29", [324, 270, 300, 64]);
+    label("Rotation (40 à 900°)", -1, 336, 294, 130);
+    edit(WHEEL, 550, 294, 62);
+
+    add("STATIC", "", 0, 0, STATUS, [326, 346, 296, 60]);
+    add("BUTTON", "Appliquer", 0x1_0001, 0, APPLY, [412, 420, 102, 30]);
+    add("BUTTON", "Fermer", 0x1_0000, 0, CLOSE, [522, 420, 102, 30]);
+}
+
+fn fill(c: &Config) {
+    set_text(DPI, &c.dpi.iter().map(u16::to_string).collect::<Vec<_>>().join(", "));
+    set_text(DPI_DEFAULT, &c.dpi_default.to_string());
+    set_text(DPI_PRECISION, &c.dpi_precision.to_string());
+    set_text(WHEEL, &c.wheel.to_string());
+    select(RATE, RATES.iter().position(|r| *r == c.rate.to_string()).unwrap_or(3));
+    for n in 6..=11 {
+        let t = c.buttons[n - 1].text();
+        set_text(BUTTON + n as i32, ACTIONS.iter().find(|a| a.0 == t).map_or(&t, |a| a.1));
+    }
+    let mut colors = COLORS.get();
+    for (i, l) in [&c.keyboard, &c.mouse_dpi, &c.mouse_logo].into_iter().enumerate() {
+        let id = LIGHT + 20 * i as i32;
+        let zones = &mut colors[i * 5..i * 5 + 5];
+        let (mode, period) = match l {
+            Light::Off => (0, 8000),
+            Light::Fixed(c) => { zones.fill(*c); (1, 8000) }
+            Light::Cycle(p) => (2, *p),
+            Light::Breathe(c, p) => { zones.fill(*c); (3, *p) }
+            Light::Zones(z) => { zones.copy_from_slice(z); (4, 8000) }
+        };
+        select(id + MODE, mode);
+        set_text(id + PERIOD, &period.to_string());
+        show_light(i as i32);
+    }
+    COLORS.set(colors);
+    unsafe { InvalidateRect(WINDOW.get(), null(), 1); }
+}
+
+/// N'affiche que les champs utiles au mode d'éclairage choisi.
+fn show_light(i: i32) {
+    let id = LIGHT + 20 * i;
+    let mode = selected(id + MODE);
+    let show = |id, on: bool| unsafe { ShowWindow(item(id), if on { 5 } else { 0 }); };
+    for s in 0..5 { show(id + SWATCH + s, mode == 4 || (s == 0 && matches!(mode, 1 | 3))); }
+    for x in [PERIOD, PERIOD_LABEL] { show(id + x, matches!(mode, 2 | 3)); }
+}
+
+fn light_text(i: i32) -> String {
+    let id = LIGHT + 20 * i;
+    let hex = |s: usize| {
+        let [r, g, b] = COLORS.get()[i as usize * 5 + s];
+        format!("{r:02X}{g:02X}{b:02X}")
+    };
+    match selected(id + MODE) {
+        1 => hex(0),
+        2 => format!("cycle {}", text(id + PERIOD)),
+        3 => format!("respiration {} {}", hex(0), text(id + PERIOD)),
+        4 => format!("zones {}", [0, 1, 2, 3, 4].map(hex).join(" ")),
+        _ => "eteint".into(),
+    }
+}
+
+fn apply() {
+    let mut edits = vec![
+        ("dpi".to_string(), text(DPI)),
+        ("dpi_defaut".into(), text(DPI_DEFAULT)),
+        ("dpi_precision".into(), text(DPI_PRECISION)),
+        ("frequence".into(), RATES[selected(RATE).min(3)].into()),
+        ("volant_rotation".into(), text(WHEEL)),
+    ];
+    for n in 6..=11 {
+        let t = text(BUTTON + n);
+        let t = match ACTIONS.iter().find(|a| a.1.to_lowercase() == t.to_lowercase()) {
+            Some(a) => a.0.into(),
+            None if t.is_empty() => "rien".into(),
+            None => t,
+        };
+        edits.push((format!("bouton{n}"), t));
+    }
+    for (i, (key, _)) in LIGHTS.iter().enumerate() { edits.push((key.to_string(), light_text(i as i32))); }
+    match config::save(&edits) {
+        Ok(()) => {
+            let (owner, saved) = OWNER.get();
+            let state = saved.map(|f| f(owner)).unwrap_or_default();
+            set_text(STATUS, &format!("Réglages enregistrés.\n{state}"));
+        }
+        Err(e) => {
+            set_text(STATUS, "Rien n'a été enregistré.");
+            warn(WINDOW.get(), &format!("Réglage à corriger :\n{e}"));
+        }
+    }
+}
+
+/// Position dans COLORS d'un bouton de couleur.
+fn swatch(id: i32) -> Option<usize> {
+    let (light, part) = ((id - LIGHT) / 20, (id - LIGHT) % 20);
+    (id >= LIGHT && light < 3 && (SWATCH..SWATCH + 5).contains(&part)).then(|| (light * 5 + part - SWATCH) as usize)
+}
+
+unsafe extern "system" fn wndproc(h: Handle, m: u32, w: usize, l: isize) -> isize {
+    match m {
+        0x111 => {
+            let (id, code) = ((w & 0xFFFF) as i32, w >> 16 & 0xFFFF);
+            match (id, code) {
+                (APPLY, 0) => apply(),
+                (CLOSE, 0) => drop(DestroyWindow(h)),
+                (_, 1) if id >= LIGHT && (id - LIGHT) % 20 == MODE => show_light((id - LIGHT) / 20),
+                (_, 0) => if let Some(i) = swatch(id) {
+                    if let Some(c) = choose_color(h, COLORS.get()[i]) {
+                        let mut all = COLORS.get();
+                        all[i] = c;
+                        COLORS.set(all);
+                        InvalidateRect(item(id), null(), 1);
+                    }
+                },
+                _ => {}
+            }
+        }
+        0x2B => {
+            let d = &*(l as *const DrawItem);
+            let Some(i) = swatch(d.id as i32) else { return 0 };
+            let [r, g, b] = COLORS.get()[i];
+            let brush = CreateSolidBrush(u32::from_le_bytes([r, g, b, 0]));
+            FillRect(d.dc, &d.rect, brush);
+            DeleteObject(brush);
+            FrameRect(d.dc, &d.rect, GetSysColorBrush(16));
+            if d.state & 0x10 != 0 {
+                let [x, y, r, b] = d.rect;
+                DrawFocusRect(d.dc, &[x + 3, y + 3, r - 3, b - 3]);
+            }
+            return 1;
+        }
+        0x02 => {
+            WINDOW.set(null_mut());
+            DestroyIcon(SendMessageW(h, 0x7F, 0, 0) as Handle);
+        }
+        // Les contrôles sont détruits : plus personne n'utilise la police.
+        0x82 => {
+            DeleteObject(GetWindowLongPtrW(h, -21) as Handle);
+            return DefWindowProcW(h, m, w, l);
+        }
+        _ => return DefWindowProcW(h, m, w, l),
+    }
+    0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Essai manuel, sans toucher aux appareils ni aux vrais réglages :
+    /// cargo test fenetre -- --ignored
+    #[test]
+    #[ignore = "ouvre une fenêtre"]
+    fn fenetre() {
+        let dir = std::env::temp_dir().join(format!("logilite-test-{}", std::process::id()));
+        std::env::set_var("APPDATA", &dir);
+        *crate::CONFIG.lock().unwrap() = Some(config::load().unwrap());
+        dpi_aware();
+        open(null_mut(), |_| "Essai : OK".into());
+        assert!(!WINDOW.get().is_null());
+
+        // Rien de modifié : le fichier ne doit pas bouger.
+        apply();
+        assert_eq!(std::fs::read_to_string(config::path()).unwrap(), config::DEFAULT);
+
+        set_text(DPI, "800, 1600");
+        set_text(DPI_DEFAULT, "800");
+        set_text(BUTTON + 9, "ctrl+maj+f13");
+        set_text(BUTTON + 6, "DPI en boucle");
+        select(LIGHT + 20 + MODE, 3);
+        show_light(1);
+        apply();
+        let c = config::load().unwrap();
+        assert_eq!((c.dpi, c.dpi_default), (vec![800, 1600], 800));
+        assert_eq!(c.buttons[8].text(), "ctrl+maj+f13");
+        assert_eq!(c.buttons[5], config::Action::DpiCycle);
+        assert_eq!(c.mouse_dpi, Light::Breathe([255; 3], 8000));
+        assert!(matches!(c.keyboard, Light::Zones(_)));
+
+        let mut m: Msg = unsafe { std::mem::zeroed() };
+        while !WINDOW.get().is_null() && unsafe { GetMessageW(&mut m, null_mut(), 0, 0) } > 0 {
+            if !dialog_message(&m) { unsafe { TranslateMessage(&m); DispatchMessageW(&m); } }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

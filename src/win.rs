@@ -39,17 +39,22 @@ pub struct NotifyIcon {
 #[repr(C)]
 pub struct DevNotify { pub size: u32, pub kind: u32, pub reserved: u32, pub guid: Guid, pub name: [u16; 2] }
 #[repr(C)]
-pub struct ChooseColor {
-    pub size: u32,
-    pub owner: Handle,
-    pub inst: Handle,
-    pub rgb: u32,
-    pub custom: *mut u32,
-    pub flags: u32,
-    pub data: isize,
-    pub hook: *const c_void,
-    pub template: *const u16,
+struct ChooseColor {
+    size: u32,
+    owner: Handle,
+    inst: Handle,
+    rgb: u32,
+    custom: *mut u32,
+    flags: u32,
+    data: isize,
+    hook: *const c_void,
+    template: *const u16,
 }
+/// DRAWITEMSTRUCT
+#[repr(C)]
+pub struct DrawItem { kind: u32, pub id: u32, item: u32, action: u32, pub state: u32, hwnd: Handle, pub dc: Handle, pub rect: [i32; 4], data: usize }
+#[repr(C)]
+struct ActCtx { size: u32, flags: u32, source: *const u16, arch: u16, lang: u16, dir: *const u16, resource: usize, app: *const u16, module: Handle }
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Key { vk: u16, scan: u16, flags: u32, time: u32, extra: usize }
@@ -97,6 +102,25 @@ extern "system" {
     pub fn MessageBoxW(h: Handle, text: *const u16, title: *const u16, flags: u32) -> i32;
     pub fn CreateIcon(inst: Handle, w: i32, h: i32, planes: u8, bpp: u8, and: *const u8, xor: *const u8) -> Handle;
     pub fn DestroyIcon(h: Handle) -> i32;
+    pub fn TranslateMessage(m: *const Msg) -> i32;
+    pub fn IsDialogMessageW(h: Handle, m: *const Msg) -> i32;
+    pub fn SendMessageW(h: Handle, m: u32, w: usize, l: isize) -> isize;
+    pub fn GetDlgItem(h: Handle, id: i32) -> Handle;
+    pub fn GetWindowTextW(h: Handle, s: *mut u16, n: i32) -> i32;
+    pub fn SetWindowTextW(h: Handle, s: *const u16) -> i32;
+    pub fn ShowWindow(h: Handle, cmd: i32) -> i32;
+    pub fn DestroyWindow(h: Handle) -> i32;
+    pub fn FindWindowW(cls: *const u16, name: *const u16) -> Handle;
+    pub fn AllowSetForegroundWindow(pid: u32) -> i32;
+    pub fn LoadCursorW(inst: Handle, id: usize) -> Handle;
+    pub fn AdjustWindowRectEx(r: *mut [i32; 4], style: u32, menu: i32, ex: u32) -> i32;
+    pub fn InvalidateRect(h: Handle, r: *const [i32; 4], erase: i32) -> i32;
+    pub fn SetWindowLongPtrW(h: Handle, i: i32, v: isize) -> isize;
+    pub fn GetWindowLongPtrW(h: Handle, i: i32) -> isize;
+    pub fn FillRect(dc: Handle, r: *const [i32; 4], b: Handle) -> i32;
+    pub fn FrameRect(dc: Handle, r: *const [i32; 4], b: Handle) -> i32;
+    pub fn DrawFocusRect(dc: Handle, r: *const [i32; 4]) -> i32;
+    pub fn GetSysColorBrush(i: i32) -> Handle;
     fn SendInput(n: u32, i: *const Input, size: i32) -> u32;
     pub fn RegisterDeviceNotificationW(h: Handle, f: *const DevNotify, flags: u32) -> Handle;
 }
@@ -114,15 +138,73 @@ extern "system" {
     pub fn Shell_NotifyIconW(op: u32, d: *const NotifyIcon) -> i32;
     pub fn ShellExecuteW(h: Handle, verb: *const u16, file: *const u16, args: *const u16, dir: *const u16, show: i32) -> Handle;
 }
+#[link(name = "gdi32")]
+extern "system" {
+    pub fn CreateFontW(h: i32, w: i32, esc: i32, ori: i32, weight: i32, it: u32, ul: u32, so: u32, cs: u32, op: u32, clip: u32, q: u32, pitch: u32, face: *const u16) -> Handle;
+    pub fn CreateSolidBrush(c: u32) -> Handle;
+    pub fn DeleteObject(o: Handle) -> i32;
+}
 #[link(name = "comdlg32")]
 extern "system" {
-    pub fn ChooseColorW(c: *mut ChooseColor) -> i32;
+    fn ChooseColorW(c: *mut ChooseColor) -> i32;
 }
 
 crate::dynamic! { "advapi32.dll":
     fn RegSetKeyValueW(k: isize, sub: *const u16, name: *const u16, kind: u32, data: *const u16, n: u32) -> u32;
     fn RegDeleteKeyValueW(k: isize, sub: *const u16, name: *const u16) -> u32;
     fn RegGetValueW(k: isize, sub: *const u16, name: *const u16, flags: u32, kind: *mut u32, data: *mut u16, n: *mut u32) -> u32;
+}
+
+crate::dynamic! { "user32.dll":
+    fn SetProcessDpiAwarenessContext(c: isize) -> i32;
+    fn GetDpiForSystem() -> u32;
+}
+crate::dynamic! { "kernel32.dll":
+    fn CreateActCtxW(c: *const ActCtx) -> Handle;
+    fn ActivateActCtx(c: Handle, cookie: *mut usize) -> i32;
+}
+crate::dynamic! { "comctl32.dll":
+    fn InitCommonControls() -> ();
+}
+
+/// Affichage net sur les écrans mis à l'échelle. À appeler avant toute fenêtre.
+pub fn dpi_aware() { unsafe { SetProcessDpiAwarenessContext(-2); } }
+
+pub fn system_dpi() -> u32 { unsafe { GetDpiForSystem() } }
+
+/// Active le style actuel des contrôles pour ce fil. L'exécutable n'a pas de
+/// manifeste (pas de compilateur de ressources) : on emprunte celui de shell32.
+pub fn modern_controls() {
+    let dir = format!("{}\\System32", std::env::var("SystemRoot").unwrap_or(r"C:\Windows".into()));
+    let (source, dir) = (wide(&format!("{dir}\\shell32.dll")), wide(&dir));
+    let c = ActCtx {
+        size: size_of::<ActCtx>() as u32, flags: 0x0C, source: source.as_ptr(), arch: 0, lang: 0,
+        dir: dir.as_ptr(), resource: 124, app: null_mut(), module: null_mut(),
+    };
+    unsafe {
+        let h = CreateActCtxW(&c);
+        let mut cookie = 0;
+        if h as isize != -1 { ActivateActCtx(h, &mut cookie); }
+        InitCommonControls();
+    }
+}
+
+pub fn warn(owner: Handle, text: &str) {
+    unsafe { MessageBoxW(owner, wide(text).as_ptr(), wide("logilite").as_ptr(), 0x30); }
+}
+
+/// Palette de couleurs de Windows ; None si on annule.
+pub fn choose_color(owner: Handle, [r, g, b]: [u8; 3]) -> Option<[u8; 3]> {
+    let mut custom = [0xFFFFFFu32; 16];
+    let mut c: ChooseColor = unsafe { std::mem::zeroed() };
+    c.size = size_of::<ChooseColor>() as u32;
+    c.owner = owner;
+    c.rgb = u32::from_le_bytes([r, g, b, 0]);
+    c.custom = custom.as_mut_ptr();
+    c.flags = 3; // couleur initiale, palette complète
+    if unsafe { ChooseColorW(&mut c) } == 0 { return None; }
+    let [r, g, b, _] = c.rgb.to_le_bytes();
+    Some([r, g, b])
 }
 
 const HKCU: isize = 0x8000_0001u32 as i32 as isize;
@@ -203,5 +285,7 @@ mod tests {
         assert_eq!(size_of::<ProcessEntry>(), 568);
         assert_eq!(size_of::<ChooseColor>(), 72);
         assert_eq!(size_of::<DevNotify>(), 32);
+        assert_eq!(size_of::<DrawItem>(), 64);
+        assert_eq!(size_of::<ActCtx>(), 56);
     }
 }
