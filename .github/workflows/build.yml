@@ -1,0 +1,87 @@
+# À chaque push ou PR : tests et exe à télécharger depuis la page du build.
+# Sur un tag vX.Y.Z (même version que Cargo.toml) : publie aussi une release.
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  windows:
+    name: Windows ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { arch: arm64, os: windows-11-arm, target: aarch64-pc-windows-msvc }
+    defaults:
+      run:
+        shell: bash
+    env:
+      # L'exe ne dépend pas du runtime Visual C++.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v7
+      - name: Vérifier que le tag correspond à Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Le tag $GITHUB_REF_NAME ne correspond pas à la version $version de Cargo.toml"
+            exit 1
+          fi
+      - name: Installer Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target ${{ matrix.target }}
+          rustup default stable
+      - name: Tests
+        run: cargo test --locked --target ${{ matrix.target }}
+      - name: Compiler
+        run: |
+          cargo build --release --locked --target ${{ matrix.target }}
+          mkdir dist
+          cp target/${{ matrix.target }}/release/logilite.exe dist/logilite-windows-${{ matrix.arch }}.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: logilite-windows-${{ matrix.arch }}
+          path: dist/*.exe
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: windows
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publier la release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cd dist
+          sha256sum *.exe > SHA256SUMS.txt
+          cat > ../notes.md <<'NOTES'
+          **Quel fichier prendre ?** `logilite-windows-x64.exe` pour presque tous les PC, `logilite-windows-arm64.exe` pour les PC ARM (Snapdragon).
+
+          Quitte G HUB avant de lancer logilite. L'exe n'est pas signé : Windows peut afficher un avertissement SmartScreen au premier lancement.
+          NOTES
+          case "$GITHUB_REF_NAME" in *-*) pre=--prerelease ;; *) pre= ;; esac
+          gh release create "$GITHUB_REF_NAME" *.exe SHA256SUMS.txt --verify-tag --title "logilite $GITHUB_REF_NAME" --notes-file ../notes.md --generate-notes $pre
